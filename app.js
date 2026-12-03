@@ -1,0 +1,969 @@
+/* Lernzeit – practice what school asks for. Personal use, no tracking, data stays on the device. */
+'use strict';
+const VERSION = '1.0.0';
+
+/* ------------------------------------------------------------------ helpers */
+const $ = (s, r = document) => r.querySelector(s);
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  if (attrs) for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k.startsWith('on') && typeof v === 'function') e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const k of kids.flat(Infinity)) if (k != null && k !== false) e.append(k.nodeType ? k : document.createTextNode(String(k)));
+  return e;
+}
+function add(p, ...kids) { p.append(...kids.flat(Infinity).filter(k => k != null && k !== false)); return p; }
+const H = 3600e3, DAY = 24 * H;
+const pad = n => String(n).padStart(2, '0');
+const dayStr = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const uid = () => Math.random().toString(36).slice(2, 9);
+function shuffle(a) { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+function toast(msg, ms = 2600) { const t = $('#toast'); t.textContent = msg; t.classList.remove('hidden'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add('hidden'), ms); }
+function examTs(dateStr) { if (!dateStr) return null; const [y, m, d] = dateStr.split('-').map(Number); return new Date(y, m - 1, d, 8, 0).getTime(); }
+function daysUntil(dateStr) { const t = examTs(dateStr); if (!t) return null; const a = new Date(); a.setHours(0, 0, 0, 0); const b = new Date(t); b.setHours(0, 0, 0, 0); return Math.round((b - a) / DAY); }
+function fmtDate(s) { if (!s) return ''; const [y, m, d] = s.split('-'); return `${d}.${m}.${y}`; }
+
+/* ------------------------------------------------------------------ storage */
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { toast('Speichern fehlgeschlagen: ' + e.message, 5000); return false; } },
+  del(k) { localStorage.removeItem(k); },
+};
+let meta = store.get('lz.meta', null) || { profiles: [], active: null, pin: null };
+const saveMeta = () => store.set('lz.meta', meta);
+let cur = null; // { pid, packs, prog, eq }
+
+function loadProfile(pid) {
+  const packs = store.get('lz.packs.' + pid, {});
+  const prog = store.get('lz.prog.' + pid, null) || {};
+  prog.items = prog.items || {}; prog.sessions = prog.sessions || []; prog.days = prog.days || {};
+  prog.flags = prog.flags || []; prog.exams = prog.exams || {};
+  prog.settings = Object.assign({ len: 15, newMax: 8 }, prog.settings || {});
+  cur = { pid, packs, prog, eq: {} };
+  for (const p of Object.values(packs)) cur.eq[p.id] = buildEq(p.equivalents);
+}
+const saveProg = () => store.set('lz.prog.' + cur.pid, cur.prog);
+const savePacks = () => store.set('lz.packs.' + cur.pid, cur.packs);
+const profile = () => meta.profiles.find(p => p.id === meta.active);
+
+/* ------------------------------------------------------------------ text comparison */
+function stripMarks(s) { return String(s).normalize('NFD').replace(/[̄̆]/g, '').normalize('NFC'); }
+function clean(s) {
+  return stripMarks(s).replace(/[„“”"‚‘’'«»]/g, ' ').replace(/\.\.\.|…/g, ' ').replace(/[.,!?;:()[\]]/g, ' ')
+    .replace(/[-–—]/g, '').replace(/\s+/g, ' ').trim();
+}
+const fold = s => s.toLowerCase().replace(/ä/g, 'a').replace(/ö/g, 'o').replace(/ü/g, 'u').replace(/ß/g, 'ss');
+function buildEq(groups) {
+  const m = {};
+  for (const g of groups || []) { const c = fold(clean(g[0])); for (const w of g) m[fold(clean(w))] = c; }
+  return m;
+}
+const applyEq = (s, eq) => s.split(' ').map(t => (eq && eq[t]) || t).join(' ');
+/** compare one answer with one expected string. o: {lang:'la'|'de'|'en', strict, eq} */
+function compare(given, expected, o = {}) {
+  const a = clean(given), b = clean(expected);
+  if (!a) return { ok: false, notes: [] };
+  if (o.lang === 'la') return { ok: fold(a) === fold(b), notes: [] };
+  if (a === b) return { ok: true, notes: [] };
+  if (a.toLowerCase() === b.toLowerCase()) return o.strict ? { ok: false, near: true, notes: ['case'] } : { ok: true, notes: ['case'] };
+  const fa = fold(a), fb = fold(b);
+  if (fa === fb) return o.strict ? { ok: false, near: true, notes: ['umlaut'] } : { ok: true, notes: ['umlaut'] };
+  if (o.eq && applyEq(fa, o.eq) === applyEq(fb, o.eq)) return { ok: true, notes: [] };
+  return { ok: false, notes: [] };
+}
+function tokensOf(s) { return clean(s).split(' ').filter(Boolean); }
+function lcsLen(a, b) {
+  const dp = Array(b.length + 1).fill(0);
+  for (let i = 1; i <= a.length; i++) { let prev = 0; for (let j = 1; j <= b.length; j++) { const tmp = dp[j]; dp[j] = a[i - 1] === b[j - 1] ? prev + 1 : Math.max(dp[j], dp[j - 1]); prev = tmp; } }
+  return dp[b.length];
+}
+function bestMatch(given, answers, o) {
+  let near = null;
+  for (const ans of answers) { const c = compare(given, ans, o); if (c.ok) return Object.assign(c, { answer: ans }); if (c.near && !near) near = Object.assign(c, { answer: ans }); }
+  if (near) return near;
+  const g = tokensOf(given).map(fold);
+  let bestA = answers[0], bestS = -1;
+  for (const ans of answers) { const t = tokensOf(ans).map(fold); const s = lcsLen(g, t) / Math.max(t.length, g.length, 1); if (s > bestS) { bestS = s; bestA = ans; } }
+  return { ok: false, notes: [], answer: bestA };
+}
+/** word diff: returns [givenNodes, expectedNodes] */
+function diffNodes(given, expected) {
+  const g = given.trim().split(/\s+/).filter(Boolean), e = expected.trim().split(/\s+/).filter(Boolean);
+  const gf = g.map(w => fold(clean(w))), ef = e.map(w => fold(clean(w)));
+  const n = gf.length, m = ef.length, dp = Array.from({ length: n + 1 }, () => Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) dp[i][j] = gf[i] === ef[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const gOk = Array(n).fill(false), eOk = Array(m).fill(false);
+  let i = 0, j = 0;
+  while (i < n && j < m) { if (gf[i] === ef[j]) { gOk[i] = eOk[j] = true; i++; j++; } else if (dp[i + 1][j] >= dp[i][j + 1]) i++; else j++; }
+  const mk = (words, ok, cls) => words.map((w, k) => [ok[k] ? w : el('span', { class: cls }, w), ' ']);
+  return [el('span', { class: 'diff' }, mk(g, gOk, 'x')), el('span', { class: 'diff' }, mk(e, eOk, 'm'))];
+}
+const NOTE_TEXT = {
+  case: 'Kleiner Punkt: Groß- und Kleinschreibung beachten.',
+  umlaut: 'Kleiner Punkt: Umlaute (ä, ö, ü) und ß beachten.',
+  article: 'Artikel mitlernen!',
+};
+
+/* ------------------------------------------------------------------ meanings (vocab) */
+function meaningVariants(m) {
+  const groups = [...m.matchAll(/(\s?)\(([^)]*)\)/g)];
+  let outs = [m];
+  for (const g of groups) {
+    const [all, sp, inner] = g;
+    const opts = [sp, sp + inner]; // "(vor)bereiten" and notes like "bei (wo?)": with or without the bracket part
+    const next = [];
+    for (const o of outs) for (const opt of opts) next.push(o.replace(all, opt));
+    outs = next;
+  }
+  const res = [{ text: m, noArticle: false }]; // the book's exact wording always counts
+  for (let o of outs) {
+    o = o.replace(/-([A-ZÄÖÜ])/g, (x, c) => c.toLowerCase()).replace(/\s+/g, ' ').trim();
+    if (!o) continue;
+    res.push({ text: o, noArticle: false });
+    const ma = o.match(/^(der|die|das) (.+)$/);
+    if (ma) res.push({ text: ma[2], noArticle: true, full: o });
+  }
+  return res;
+}
+function markMeanings(input, meanings, mode) {
+  const parts = input.split(/[,;/]/).map(s => s.trim()).filter(Boolean);
+  const vars = meanings.map(meaningVariants);
+  const matched = new Set(), wrongParts = [], notes = new Set(), articles = [];
+  const find = p => {
+    for (let i = 0; i < vars.length; i++) for (const v of vars[i]) {
+      const c = compare(p, v.text, { lang: 'de' });
+      if (c.ok) return { i, notes: c.notes, article: v.noArticle ? v.full : null };
+    }
+    return null;
+  };
+  const take = h => { matched.add(h.i); h.notes.forEach(n => notes.add(n)); if (h.article) articles.push(h.article); };
+  for (const p of parts) {
+    const h = find(p);
+    if (h) { take(h); continue; }
+    // "fragen und bitten" / "fragen oder bitten": accept if every piece is a meaning
+    const sub = p.split(/\s+(?:und|oder|or|and)\s+/i).filter(Boolean);
+    const hs = sub.length > 1 ? sub.map(find) : [];
+    if (hs.length && hs.every(Boolean)) hs.forEach(take); else wrongParts.push(p);
+  }
+  if (articles.length) notes.add('article');
+  let result;
+  if (mode === 'all') result = (matched.size === meanings.length && !wrongParts.length) ? 'right' : (matched.size && !wrongParts.length ? 'partial' : 'wrong');
+  else result = (matched.size && !wrongParts.length) ? 'right' : 'wrong';
+  return { result, matched, wrongParts, notes: [...notes], articles };
+}
+
+/* ------------------------------------------------------------------ packs */
+const TYPES = ['vocab', 'typed', 'choice', 'kasus', 'cloze', 'fix', 'sentence', 'dictation'];
+const KASUS = ['Nominativ', 'Genitiv', 'Dativ', 'Akkusativ', 'Ablativ', 'Vokativ'];
+function validatePack(p) {
+  const errs = [], warns = [];
+  if (!p || typeof p !== 'object') return { errs: ['Keine gültige JSON-Datei.'], warns };
+  if (p.format !== 'lernpack-1') errs.push('"format" muss "lernpack-1" sein.');
+  if (!p.id || !/^[a-z0-9][a-z0-9-]*$/.test(p.id)) errs.push('"id" fehlt oder ist ungültig (nur a-z, 0-9, -).');
+  if (!p.title) errs.push('"title" fehlt.');
+  if (!Array.isArray(p.items) || !p.items.length) { errs.push('"items" fehlt oder ist leer.'); return { errs, warns }; }
+  const ids = new Set(), topicIds = new Set((p.topics || []).map(t => t.id));
+  const need = (it, f, cond) => { if (!cond) errs.push(`Item ${it.id || '?'}: ${f} fehlt oder ist falsch.`); };
+  for (const it of p.items) {
+    if (!it.id) { errs.push('Ein Item hat keine "id".'); continue; }
+    if (ids.has(it.id)) errs.push(`Item-id doppelt: ${it.id}`); ids.add(it.id);
+    if (!TYPES.includes(it.type)) { errs.push(`Item ${it.id}: unbekannter type "${it.type}".`); continue; }
+    const arr = x => Array.isArray(x) && x.length > 0;
+    switch (it.type) {
+      case 'vocab': need(it, 'term', it.term); need(it, 'meanings', arr(it.meanings)); break;
+      case 'typed': need(it, 'prompt', it.prompt); need(it, 'answers', arr(it.answers)); break;
+      case 'choice': need(it, 'prompt', it.prompt); need(it, 'options', arr(it.options)); need(it, 'answer', Number.isInteger(it.answer) && it.answer >= 0 && it.answer < (it.options || []).length); break;
+      case 'kasus': need(it, 'sentence', it.sentence); need(it, 'word', it.word); need(it, 'kasus', KASUS.includes(it.kasus)); need(it, 'numerus', ['Singular', 'Plural'].includes(it.numerus)); break;
+      case 'cloze': need(it, 'text', it.text); need(it, 'answers', arr(it.answers) && it.text && it.text.split('___').length - 1 === it.answers.length && it.answers.every(arr)); break;
+      case 'fix': need(it, 'wrong', it.wrong); need(it, 'fixed', arr(it.fixed)); break;
+      case 'sentence': need(it, 'latin/from oder prompt', it.latin || it.from || it.prompt); need(it, 'answers', arr(it.answers)); break;
+      case 'dictation': need(it, 'say', it.say); need(it, 'answers', arr(it.answers)); break;
+    }
+    if (!arr(it.topics)) warns.push(`Item ${it.id}: keine topics.`);
+    for (const t of it.topics || []) if (!topicIds.has(t)) { topicIds.add(t); warns.push(`Thema "${t}" ist nicht in "topics" beschrieben – wird ergänzt.`); }
+  }
+  return { errs: errs.slice(0, 15), warns: [...new Set(warns)].slice(0, 10) };
+}
+function normalizePack(p) {
+  p.topics = p.topics || [];
+  const have = new Set(p.topics.map(t => t.id));
+  for (const it of p.items) { it.topics = it.topics && it.topics.length ? it.topics : ['allgemein']; for (const t of it.topics) if (!have.has(t)) { have.add(t); p.topics.push({ id: t, title: t }); } }
+  for (const it of p.items) {
+    if (it.chapter != null && !Array.isArray(it.chapter)) it.chapter = [it.chapter];
+    if (it.type === 'sentence' && it.from && !it.latin) it.latin = it.from; // "from" = sentence to translate in any language
+  }
+  return p;
+}
+const keyOf = (pack, item) => pack.id + '/' + item.id;
+function allEntries() {
+  const out = [];
+  for (const pack of Object.values(cur.packs)) pack.items.forEach((item, idx) => out.push({ key: keyOf(pack, item), pack, item, idx, rec: cur.prog.items[keyOf(pack, item)] }));
+  return out;
+}
+function entryByKey(key) {
+  const [pid, ...rest] = key.split('/'); const iid = rest.join('/');
+  const pack = cur.packs[pid]; if (!pack) return null;
+  const idx = pack.items.findIndex(i => i.id === iid); if (idx < 0) return null;
+  return { key, pack, item: pack.items[idx], idx, rec: cur.prog.items[key] };
+}
+const examDateOf = pack => (cur.prog.exams[pack.id] !== undefined ? cur.prog.exams[pack.id] : (pack.exam && pack.exam.date)) || null;
+function activeExam(pack) {
+  if (!pack.exam) return null;
+  const d = examDateOf(pack), left = daysUntil(d);
+  if (d && left < 0) return null;
+  return { title: pack.exam.title || 'Prüfung', date: d, left };
+}
+function inFocus(x) {
+  const ex = x.pack.exam;
+  if (!ex || !activeExam(x.pack)) return true;
+  const ch = x.item.chapter || [];
+  return ch.some(c => (ex.chapters || []).includes(c)) || x.item.topics.some(t => (ex.topics || []).includes(t));
+}
+function anyFocus() { return Object.values(cur.packs).some(p => activeExam(p)); }
+
+/* ------------------------------------------------------------------ scheduling (book: 5 repetitions, wrong = start again) */
+const STEP_H = [0, 3, 20, 44, 92, 160, 500]; // after reaching box n: same evening, next day, +2 days, weekend, before the test, keep fresh
+const SAFE = 5;
+function newRec() { return { box: 0, seen: 0, right: 0, wrong: 0, partial: 0, due: 0, last: null, wa: [] }; }
+function getRec(key) { return cur.prog.items[key] || (cur.prog.items[key] = newRec()); }
+function nextDue(box, pack) {
+  let ms = STEP_H[Math.min(box, 6)] * H;
+  const ex = activeExam(pack); const t = ex && examTs(ex.date);
+  if (t && t > Date.now()) ms = Math.min(ms, Math.max(3 * H, (t - Date.now()) / 2));
+  return Date.now() + ms;
+}
+function applyResult(entry, result, answerText) {
+  const rec = getRec(entry.key);
+  rec.seen++; rec.lastAt = Date.now(); rec.last = result;
+  if (result === 'right') { rec.right++; rec.box = Math.min(rec.box + 1, 6); rec.due = nextDue(rec.box, entry.pack); }
+  else if (result === 'partial') { rec.partial++; rec.due = nextDue(Math.max(1, Math.min(rec.box, 2)), entry.pack); }
+  else { rec.wrong++; rec.box = 0; rec.due = Date.now(); if (answerText) { rec.wa.unshift(String(answerText).slice(0, 200)); rec.wa = rec.wa.slice(0, 3); } }
+  entry.rec = rec;
+}
+function topicStats() {
+  const st = {};
+  for (const x of allEntries()) for (const t of x.item.topics) {
+    const s = st[t] || (st[t] = { n: 0, sum: 0, seen: 0, safe: 0, due: 0, wrong: 0 });
+    s.n++;
+    if (x.rec && x.rec.seen) { s.seen++; s.sum += Math.min(x.rec.box, SAFE) / SAFE; if (x.rec.box >= SAFE) s.safe++; if (x.rec.due <= Date.now()) s.due++; if (x.rec.last === 'wrong') s.wrong++; }
+  }
+  for (const s of Object.values(st)) s.conf = s.n ? s.sum / s.n : 0;
+  return st;
+}
+function topicTitle(tid) { for (const p of Object.values(cur.packs)) { const t = (p.topics || []).find(t => t.id === tid); if (t) return t.title; } return tid; }
+function topicObj(tid) { for (const p of Object.values(cur.packs)) { const t = (p.topics || []).find(t => t.id === tid); if (t) return t; } return null; }
+
+/* ------------------------------------------------------------------ sessions */
+let S = null; // running session
+function interleave(list) {
+  const groups = new Map();
+  for (const x of list) { const k = x.item.type === 'vocab' ? 'vocab:' + x.item.topics[0] : x.item.topics[0] + ':' + x.item.type; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(x); }
+  const qs = [...groups.values()], out = [];
+  while (qs.some(q => q.length)) for (const q of qs) if (q.length) out.push(q.shift());
+  return out;
+}
+function buildSession(mode, arg) {
+  const n = cur.prog.settings.len, now = Date.now();
+  const all = allEntries(), ts = topicStats();
+  const weakTopic = x => x.item.topics.some(t => ts[t] && ts[t].seen && ts[t].conf < 0.8);
+  let out = [];
+  if (mode === 'today') {
+    const due = all.filter(x => x.rec && x.rec.seen && x.rec.due <= now)
+      .sort((a, b) => (inFocus(b) - inFocus(a)) || (weakTopic(b) - weakTopic(a)) || (a.rec.box - b.rec.box) || (b.rec.wrong - a.rec.wrong));
+    const fresh = interleave(all.filter(x => inFocus(x) && !(x.rec && x.rec.seen) && !(x.rec && x.rec.intro))
+      .sort((a, b) => (!!b.item.weak - !!a.item.weak) || (a.idx - b.idx)));
+    const introduced = all.filter(x => x.rec && x.rec.intro && !x.rec.seen);
+    out = introduced.concat(due).slice(0, n);
+    const newMax = cur.prog.settings.newMax;
+    out = out.concat(fresh.slice(0, Math.max(0, Math.min(newMax, n - out.length))));
+    if (out.length < n) {
+      const soon = all.filter(x => inFocus(x) && x.rec && x.rec.seen && x.rec.due > now && x.rec.box < SAFE + 1)
+        .sort((a, b) => (a.rec.box - b.rec.box) || (a.rec.due - b.rec.due));
+      out = out.concat(soon.slice(0, n - out.length));
+    }
+    if (out.length < n) out = out.concat(fresh.slice(newMax, newMax + n - out.length));
+  } else if (mode === 'mistakes') {
+    out = all.filter(x => x.rec && x.rec.wrong > 0 && (x.rec.last !== 'right' || x.rec.box < SAFE))
+      .sort((a, b) => ((b.rec.last === 'wrong') - (a.rec.last === 'wrong')) || (b.rec.wrong - a.rec.wrong) || (a.rec.box - b.rec.box)).slice(0, n);
+  } else if (mode === 'topic') {
+    const inT = all.filter(x => x.item.topics.includes(arg));
+    const due = inT.filter(x => x.rec && x.rec.seen && x.rec.due <= now).sort((a, b) => a.rec.box - b.rec.box);
+    const fresh = inT.filter(x => !(x.rec && x.rec.seen)).sort((a, b) => (!!b.item.weak - !!a.item.weak) || (a.idx - b.idx));
+    const rest = inT.filter(x => x.rec && x.rec.seen && x.rec.due > now).sort((a, b) => (a.rec.box - b.rec.box) || (a.rec.due - b.rec.due));
+    out = due.concat(fresh, rest).slice(0, n);
+  }
+  const seenKeys = new Set();
+  out = out.filter(x => !seenKeys.has(x.key) && seenKeys.add(x.key));
+  return shuffleLight(out).map(x => ({ key: x.key }));
+}
+function shuffleLight(list) { // keep priority roughly, avoid same type twice in a row
+  const out = [], rest = list.slice();
+  while (rest.length) {
+    const lastT = out.length ? out[out.length - 1].item.type : null;
+    let k = rest.findIndex((x, i) => i < 4 && x.item.type !== lastT);
+    if (k < 0) k = 0;
+    out.push(rest.splice(k, 1)[0]);
+  }
+  return out;
+}
+function startSession(mode, arg) {
+  const queue = buildSession(mode, arg);
+  if (!queue.length) { toast(mode === 'mistakes' ? 'Keine offenen Fehler – super!' : 'Gerade nichts zu üben. Schau später wieder rein!'); return; }
+  S = { mode, arg, queue, i: 0, start: Date.now(), right: 0, wrong: 0, partial: 0, wrongKeys: [], secs: 0 };
+  go('practice');
+}
+function addSeconds(sec) {
+  const d = dayStr(); cur.prog.days[d] = (cur.prog.days[d] || 0) + sec; S.secs += sec;
+}
+function finishSession() {
+  if (!S) return;
+  cur.prog.sessions.push({ at: S.start, end: Date.now(), mode: S.mode, n: S.right + S.wrong + S.partial, right: S.right, wrong: S.wrong, partial: S.partial, secs: Math.round(S.secs) });
+  cur.prog.sessions = cur.prog.sessions.slice(-300);
+  saveProg();
+  go('summary');
+}
+function streak() {
+  let n = 0; const d = new Date();
+  if (!((cur.prog.days[dayStr(d)] || 0) >= 60)) d.setDate(d.getDate() - 1);
+  while ((cur.prog.days[dayStr(d)] || 0) >= 60) { n++; d.setDate(d.getDate() - 1); }
+  return n;
+}
+
+/* ------------------------------------------------------------------ router */
+let view = 'home', viewArg = null;
+function go(v, arg) { view = v; viewArg = arg; if (history.state?.v !== v) history.pushState({ v }, ''); render(); window.scrollTo(0, 0); }
+window.addEventListener('popstate', () => {
+  if (!$('#modal').classList.contains('hidden')) { closeModal(); history.pushState({ v: view }, ''); return; }
+  if (view === 'practice') { if (confirm('Übung beenden?')) finishSession(); else history.pushState({ v: view }, ''); return; }
+  if (view !== 'home') { view = 'home'; render(); }
+});
+function render() {
+  const app = $('#app'); app.innerHTML = '';
+  if (!meta.profiles.length) { add(app, viewWelcome()); return; }
+  if (!cur || cur.pid !== meta.active) loadProfile(meta.active);
+  const views = { home: viewHome, practice: viewPractice, summary: viewSummary, profiles: viewProfiles, parent: viewParent, import: viewImport, topic: viewTopic };
+  add(app, (views[view] || viewHome)());
+}
+function modal(content) {
+  const m = $('#modal'); m.innerHTML = '';
+  const box = el('div', { class: 'sheetbox' }, el('div', { class: 'row' }, el('div', { class: 'spacer' }), el('button', { class: 'btn-ghost', onclick: closeModal }, 'Schließen ✕')), content);
+  add(m, box); m.classList.remove('hidden');
+  m.onclick = e => { if (e.target === m) closeModal(); };
+}
+function closeModal() { $('#modal').classList.add('hidden'); $('#modal').innerHTML = ''; }
+
+/* ------------------------------------------------------------------ mini markdown (no HTML injection) */
+function inline(text) { const parts = String(text).split('**'); return parts.map((p, i) => (i % 2 ? el('strong', null, p) : p)); }
+function md(src) {
+  const root = el('div', { class: 'sheet' }); let list = null, table = null, olist = null;
+  const flush = () => { list = null; table = null; olist = null; };
+  for (const raw of String(src).split('\n')) {
+    const line = raw.trimEnd();
+    if (!line.trim()) { flush(); continue; }
+    if (line.startsWith('## ')) { flush(); add(root, el('h3', null, inline(line.slice(3)))); continue; }
+    if (/^\|/.test(line)) {
+      if (/^\|[\s|:-]+\|?$/.test(line)) continue;
+      const cells = line.replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+      if (!table) { table = el('table'); add(root, table); add(table, el('tr', null, cells.map(c => el('th', null, inline(c))))); }
+      else add(table, el('tr', null, cells.map(c => el('td', null, inline(c)))));
+      continue;
+    }
+    if (line.startsWith('- ')) { if (!list) { flush(); list = el('ul'); add(root, list); } add(list, el('li', null, inline(line.slice(2)))); continue; }
+    if (/^\d+\. /.test(line)) { if (!olist) { flush(); olist = el('ol'); add(root, olist); } add(olist, el('li', null, inline(line.replace(/^\d+\. /, '')))); continue; }
+    flush(); add(root, el('p', null, inline(line)));
+  }
+  return root;
+}
+function showSheet(tid) {
+  const t = topicObj(tid);
+  const body = el('div', null, el('h2', null, t ? t.title : tid));
+  if (t && t.sheet) add(body, md(t.sheet));
+  const vocab = allEntries().filter(x => x.item.type === 'vocab' && x.item.topics.includes(tid));
+  if (vocab.length) {
+    add(body, el('h3', null, 'Wortliste'));
+    for (const x of vocab) add(body, el('div', { class: 'list-item' },
+      el('div', { class: 'spacer' }, el('b', null, x.item.term), x.item.gram ? el('span', { class: 'gram' }, ' ' + x.item.gram) : null, el('div', { class: 'small' }, x.item.meanings.join(', '))),
+      statusPill(x.rec)));
+  }
+  if (!(t && t.sheet) && !vocab.length) add(body, el('p', { class: 'muted' }, 'Kein Merkblatt für dieses Thema.'));
+  modal(body);
+}
+function statusPill(rec) {
+  if (!rec || !rec.seen) return el('span', { class: 'pill' }, 'neu');
+  if (rec.box >= SAFE) return el('span', { class: 'pill good' }, 'sicher');
+  if (rec.last === 'wrong') return el('span', { class: 'pill bad' }, 'üben');
+  return el('span', { class: 'pill part' }, `${rec.box}/5`);
+}
+
+/* ------------------------------------------------------------------ views: welcome / profiles */
+const EMOJI = ['🦊', '🦉', '🐢', '🐬', '🦁', '🐼', '🚀', '⚽', '🎸', '🐉', '🦅', '🐺'];
+function profileForm(onSave, initial = {}) {
+  let emoji = initial.emoji || EMOJI[meta.profiles.length % EMOJI.length];
+  const name = el('input', { type: 'text', placeholder: 'Vorname', value: initial.name || '', maxlength: 20, autocomplete: 'off' });
+  const pick = el('div', { class: 'emoji-pick' }, EMOJI.map(e => el('button', { class: e === emoji ? 'sel' : '', onclick: ev => { emoji = e; pick.querySelectorAll('button').forEach(b => b.classList.toggle('sel', b === ev.currentTarget)); } }, e)));
+  return el('div', null, el('label', null, 'Name'), name, el('p', null, 'Wähle ein Bild:'), pick,
+    el('p'), el('button', { class: 'btn-pri btn-big', onclick: () => { const n = name.value.trim(); if (!n) { toast('Bitte einen Namen eingeben.'); return; } onSave({ name: n, emoji }); } }, initial.name ? 'Speichern' : 'Los geht’s'));
+}
+function addProfile({ name, emoji }) { const p = { id: uid(), name, emoji }; meta.profiles.push(p); meta.active = p.id; saveMeta(); cur = null; return p; }
+function viewWelcome() {
+  return el('div', null, el('div', { class: 'big-emoji' }, '📚'), el('h1', { class: 'center' }, 'Willkommen bei Lernzeit'),
+    el('p', { class: 'center muted' }, 'Üben, was in der Schule wirklich drankommt.'),
+    el('div', { class: 'card' }, el('h2', null, 'Wer lernt hier?'), profileForm(p => { addProfile(p); go('home'); })),
+    el('div', { class: 'card' }, el('p', { class: 'small muted' }, 'Hast du ein Backup? '), el('button', { class: 'btn-sm', onclick: () => restoreBackup() }, 'Backup wiederherstellen')));
+}
+function viewProfiles() {
+  const box = el('div', null, topBack('Wer lernt?'));
+  for (const p of meta.profiles) add(box, el('div', { class: 'card row', onclick: () => { meta.active = p.id; saveMeta(); cur = null; go('home'); } },
+    el('div', { class: 'avatar' }, p.emoji), el('div', { class: 'spacer hello' }, p.name), p.id === meta.active ? el('span', { class: 'pill good' }, 'aktiv') : null));
+  add(box, el('button', { class: 'btn-big', onclick: () => withPin(() => modal(el('div', null, el('h2', null, 'Neues Profil'), profileForm(p => { addProfile(p); closeModal(); go('home'); })))) }, '+ Neues Profil'));
+  return box;
+}
+function topBack(title) { return el('div', { class: 'topbar' }, el('button', { class: 'btn-ghost', onclick: () => go('home') }, '← Zurück'), el('h1', { class: 'spacer', style: 'font-size:1.2rem' }, title)); }
+
+/* ------------------------------------------------------------------ view: home */
+function viewHome() {
+  const p = profile(), now = Date.now(), all = allEntries(), ts = topicStats();
+  const due = all.filter(x => x.rec && x.rec.seen && x.rec.due <= now).length;
+  const mistakes = all.filter(x => x.rec && x.rec.wrong > 0 && (x.rec.last !== 'right' || x.rec.box < SAFE)).length;
+  const today = Math.round((cur.prog.days[dayStr()] || 0) / 60);
+  const box = el('div', null,
+    el('div', { class: 'topbar' }, el('button', { class: 'avatar', onclick: () => go('profiles'), 'aria-label': 'Profil wechseln' }, p.emoji),
+      el('div', { class: 'spacer hello' }, 'Hallo ' + p.name + '!'),
+      el('button', { class: 'btn-ghost', onclick: () => withPin(() => go('parent')), 'aria-label': 'Eltern' }, '⚙︎ Eltern')));
+  if (!Object.keys(cur.packs).length) {
+    add(box, el('div', { class: 'card center' }, el('div', { class: 'big-emoji' }, '📦'), el('h2', null, 'Noch kein Lernpaket'),
+      el('p', { class: 'muted' }, 'Mama oder Papa importieren ein Paket mit dem Stoff aus der Schule.'),
+      el('button', { class: 'btn-pri', onclick: () => withPin(() => go('import')) }, 'Paket importieren')));
+    return box;
+  }
+  for (const pack of Object.values(cur.packs)) {
+    const ex = activeExam(pack); if (!ex) continue;
+    const focus = all.filter(x => x.pack === pack && inFocus(x));
+    const safe = focus.filter(x => x.rec && x.rec.box >= SAFE).length, seen = focus.filter(x => x.rec && x.rec.seen).length;
+    const when = ex.date ? (ex.left === 0 ? 'heute!' : ex.left === 1 ? 'morgen' : `in ${ex.left} Tagen`) : 'Datum noch offen';
+    add(box, el('div', { class: 'card exam' }, el('div', { class: 'muted small' }, ex.title), el('b', { class: 'big' }, when),
+      ex.date ? el('div', { class: 'small muted' }, fmtDate(ex.date)) : null,
+      el('p', { class: 'small' }, `${safe} von ${focus.length} Aufgaben sicher · ${seen} schon geübt`),
+      el('div', { class: 'bar' }, el('div', { style: `width:${focus.length ? Math.round(100 * (safe + 0.4 * (seen - safe)) / focus.length) : 0}%` }))));
+  }
+  add(box, el('div', { class: 'stats' },
+    el('div', { class: 'stat' }, el('b', null, '🔥 ' + streak()), el('span', { class: 'small muted' }, 'Tage in Folge')),
+    el('div', { class: 'stat' }, el('b', null, `${today} / 15`), el('span', { class: 'small muted' }, 'Minuten heute'))));
+  add(box, el('p'), el('button', { class: 'btn-pri btn-big', onclick: () => startSession('today') }, 'Heute üben', due ? el('span', { class: 'badge' }, due + ' fällig') : null));
+  add(box, el('p'), el('button', { class: 'btn-big', disabled: !mistakes, onclick: () => startSession('mistakes') }, `Fehler üben (${mistakes})`));
+  // topics
+  const focusTopics = new Set(), otherTopics = new Set(), share = {};
+  for (const x of all) for (const t of x.item.topics) { const s = share[t] || (share[t] = { n: 0, f: 0 }); s.n++; if (inFocus(x)) s.f++; }
+  for (const pack of Object.values(cur.packs)) {
+    const ex = activeExam(pack) && pack.exam;
+    for (const t of pack.topics || []) {
+      if (!ts[t.id] || focusTopics.has(t.id)) continue;
+      const inEx = !ex || (ex.topics || []).includes(t.id) || share[t.id].f / share[t.id].n >= 0.5;
+      if (inEx) { focusTopics.add(t.id); otherTopics.delete(t.id); } else otherTopics.add(t.id);
+    }
+  }
+  const topicRow = tid => { const s = ts[tid]; const pct = Math.round(100 * s.conf);
+    const pill = !s.seen ? el('span', { class: 'pill' }, 'neu') : s.conf >= 0.8 ? el('span', { class: 'pill good' }, 'sicher') : s.wrong ? el('span', { class: 'pill bad' }, 'üben!') : el('span', { class: 'pill part' }, pct + '%');
+    return el('div', { class: 'topic', onclick: () => go('topic', tid) }, el('div', { class: 'name' }, topicTitle(tid), el('div', { class: 'small muted' }, `${s.n} Aufgaben${s.due ? ' · ' + s.due + ' fällig' : ''}`)), el('div', { class: 'bar' }, el('div', { style: `width:${pct}%` })), pill); };
+  add(box, el('h2', null, 'Themen'), el('div', { class: 'card' }, [...focusTopics].map(topicRow)));
+  if (otherTopics.size) {
+    const more = el('div', { class: 'card hidden' }, [...otherTopics].map(topicRow));
+    add(box, el('button', { class: 'btn-ghost', onclick: e => { more.classList.toggle('hidden'); e.currentTarget.textContent = more.classList.contains('hidden') ? 'Weitere Themen zeigen' : 'Weitere Themen ausblenden'; } }, 'Weitere Themen zeigen'), more);
+  }
+  return box;
+}
+function viewTopic() {
+  const tid = viewArg, ts = topicStats()[tid] || { n: 0, conf: 0, safe: 0, seen: 0 };
+  const t = topicObj(tid);
+  return el('div', null, topBack(topicTitle(tid)),
+    el('div', { class: 'card' }, el('p', null, `${ts.n} Aufgaben · ${ts.seen} geübt · ${ts.safe} sicher`), el('div', { class: 'bar' }, el('div', { style: `width:${Math.round(100 * ts.conf)}%` }))),
+    el('button', { class: 'btn-pri btn-big', onclick: () => startSession('topic', tid) }, 'Dieses Thema üben'), el('p'),
+    el('button', { class: 'btn-big', onclick: () => showSheet(tid) }, (t && t.sheet) ? 'Merkblatt ansehen' : 'Wortliste ansehen'));
+}
+
+/* ------------------------------------------------------------------ view: practice */
+function viewPractice() {
+  if (!S || S.i >= S.queue.length) { setTimeout(finishSession); return el('div'); }
+  const q = S.queue[S.i], entry = entryByKey(q.key);
+  if (!entry) { S.i++; return viewPractice(); }
+  const total = S.queue.length;
+  const wrap = el('div', null,
+    el('div', { class: 'pbar' }, el('button', { class: 'btn-ghost', onclick: () => { if (confirm('Übung beenden?')) finishSession(); }, 'aria-label': 'Beenden' }, '✕'),
+      el('div', { class: 'bar' }, el('div', { style: `width:${Math.round(100 * S.i / total)}%` })), el('span', { class: 'small muted' }, `${S.i + 1}/${total}`)));
+  const card = el('div', { class: 'card pop' });
+  const footer = el('div', { class: 'footer' }, el('div', { class: 'inner' }));
+  const fbBox = el('div');
+  add(wrap, card, fbBox, footer);
+  S.itemStart = Date.now();
+  const ctx = {
+    entry, q, card, footer: footer.firstChild, fb: fbBox,
+    lang: entry.item.lang || entry.pack.lang || 'de',
+    strict: entry.item.strict != null ? entry.item.strict : entry.pack.spelling === 'strict',
+    eq: cur.eq[entry.pack.id],
+    done: (result, info) => onDone(ctx, result, info || {}),
+  };
+  const r = RENDER[entry.item.type];
+  r(ctx);
+  setTimeout(() => { const f = card.querySelector('input,textarea'); if (f) f.focus(); }, 60);
+  return wrap;
+}
+function setFooter(ctx, buttons) { ctx.footer.innerHTML = ''; add(ctx.footer, ...buttons); }
+function primaryBtn(label, fn, disabled) { return el('button', { class: 'btn-pri btn-big', onclick: fn, disabled }, label); }
+function hintBtn(ctx) {
+  const h = ctx.entry.item.hint; if (!h) return null;
+  return el('button', { onclick: e => { ctx.hinted = true; e.currentTarget.disabled = true; add(ctx.card, el('div', { class: 'hint' }, '💡 ', h)); } }, '💡 Tipp');
+}
+function kindLabel(item, pack) {
+  const k = { vocab: 'Wortschatz', typed: 'Aufgabe', choice: 'Auswahl', kasus: 'Kasus und Numerus', cloze: 'Lückentext', fix: 'Fehlerjagd', sentence: item.latin ? 'Übersetzen' : 'Schreiben', dictation: 'Diktat' }[item.type];
+  const ch = item.chapter && item.chapter.length ? ' · Lektion ' + item.chapter.join(', ') : '';
+  return `${pack.subject || ''} · ${k}${ch}`.replace(/^ · /, '');
+}
+function textInput(ctx, placeholder, onEnter, multiline) {
+  const attrs = { placeholder, autocomplete: 'off', autocorrect: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': placeholder };
+  const inp = multiline ? el('textarea', attrs) : el('input', Object.assign({ type: 'text', enterkeyhint: 'done' }, attrs));
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter' && (!multiline || !e.shiftKey)) { e.preventDefault(); onEnter(); } });
+  return inp;
+}
+
+function onDone(ctx, result, info) {
+  const { entry, q } = ctx;
+  const sec = Math.min((Date.now() - S.itemStart) / 1000, 90); addSeconds(sec);
+  if (result === 'seen') { // study card
+    const rec = getRec(entry.key); rec.intro = true; saveProg();
+    const follow = { key: entry.key, mode: info.known ? 'one' : 'mc' };
+    S.queue.splice(Math.min(S.i + (info.known ? 1 : 3), S.queue.length), 0, follow);
+    S.i++; render(); return;
+  }
+  applyResult(entry, result, info.answer);
+  if (result === 'right') S.right++; else if (result === 'partial') S.partial++; else { S.wrong++; if (!S.wrongKeys.includes(entry.key)) S.wrongKeys.push(entry.key); }
+  if (result === 'wrong' && (q.rep || 0) < 2) S.queue.splice(Math.min(S.i + 3, S.queue.length), 0, { key: entry.key, rep: (q.rep || 0) + 1 });
+  saveProg();
+  showFeedback(ctx, result, info);
+}
+function showFeedback(ctx, result, info) {
+  const { item, pack } = ctx.entry;
+  ctx.card.querySelectorAll('input,textarea,button').forEach(b => { if (!b.classList.contains('keep')) b.disabled = true; });
+  const title = { right: ['✓ Richtig!', 'Super!', 'Genau!', 'Stark!'][Math.floor(Math.random() * 4)], partial: '≈ Fast!', wrong: '✗ Noch nicht.' }[result];
+  const fb = el('div', { class: 'fb pop ' + result }, el('div', { class: 'title' }, title));
+  if (info.msg) add(fb, el('div', { class: 'line' }, info.msg));
+  if (info.diff) { const [g, e] = diffNodes(info.diff[0], info.diff[1]); add(fb, el('div', { class: 'line small' }, 'Du: ', g), el('div', { class: 'line' }, 'Richtig: ', e)); }
+  else if (info.correct && result !== 'right') add(fb, el('div', { class: 'line' }, 'Richtig: ', el('b', null, info.correct)));
+  else if (info.correct && info.showCorrect) add(fb, el('div', { class: 'line' }, el('b', null, info.correct)));
+  for (const n of info.notes || []) add(fb, el('div', { class: 'line small' }, NOTE_TEXT[n] || n, n === 'article' && info.articles ? ' (' + info.articles.join(', ') + ')' : ''));
+  if (item.explain) add(fb, el('div', { class: 'line' }, item.explain));
+  if (item.type === 'vocab') {
+    if (item.example) add(fb, el('div', { class: 'ex' }, el('span', { class: 'la' }, item.example.la), ' = ', item.example.de));
+    if (item.hook) add(fb, el('div', { class: 'line small muted' }, 'Merkhilfe (Buch): ', item.hook));
+  }
+  if (info.others && info.others.length) add(fb, el('details', { class: 'line small' }, el('summary', null, 'Weitere richtige Lösungen'), info.others.map(o => el('div', null, '• ' + o))));
+  if (item.note) add(fb, el('div', { class: 'line small muted' }, item.note));
+  const tools = el('div', { class: 'row wrap' });
+  const sheetTopic = item.topics.find(t => { const o = topicObj(t); return o && o.sheet; });
+  if (sheetTopic) add(tools, el('button', { class: 'btn-sm keep', onclick: () => showSheet(sheetTopic) }, '📖 Regel'));
+  const sLang = item.type === 'sentence' || item.type === 'fix' ? (item.answer_lang || (pack.lang === 'la' ? 'de' : pack.lang)) : ctx.lang;
+  if (info.speak && sLang !== 'la') add(tools, el('button', { class: 'btn-sm keep', onclick: () => speak(info.speak, sLang) }, '🔊'));
+  add(tools, el('button', { class: 'btn-sm keep', onclick: () => flagItem(ctx.entry) }, '⚑ Stimmt etwas nicht?'));
+  if (item.page) add(tools, el('span', { class: 'small muted' }, 'Buch S. ' + item.page));
+  add(fb, tools);
+  ctx.fb.innerHTML = ''; add(ctx.fb, fb);
+  const next = primaryBtn('Weiter', () => { S.i++; render(); });
+  setFooter(ctx, [next]);
+  next.focus();
+  setTimeout(() => fb.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 50);
+}
+function flagItem(entry) {
+  const note = prompt('Was stimmt nicht? (optional)') ;
+  if (note === null) return;
+  cur.prog.flags.push({ key: entry.key, at: Date.now(), note: note.slice(0, 300) }); saveProg();
+  toast('Danke! Mama/Papa sehen das in der Eltern-Ansicht.');
+}
+
+/* ------------------------------------------------------------------ item renderers */
+const RENDER = {};
+RENDER.vocab = ctx => {
+  const { item, pack } = ctx.entry, rec = ctx.entry.rec;
+  let mode = ctx.q.mode;
+  if (!mode) {
+    if (!rec || (!rec.seen && !rec.intro)) mode = 'study';
+    else if (rec.box === 0) mode = 'mc';
+    else if (rec.box >= 4 && item.meanings.length > 1) mode = 'all';
+    else mode = 'one';
+  }
+  const head = [el('div', { class: 'kind' }, kindLabel(item, pack) + (item.tag ? ' · ' + item.tag : '')), el('div', { class: 'term' }, item.term), item.gram ? el('div', { class: 'gram' }, item.gram) : null];
+  if (mode === 'study') {
+    add(ctx.card, el('div', { class: 'kind' }, '✨ Neues Wort'), ...head.slice(1), el('ul', { class: 'meanings' }, item.meanings.map(m => el('li', null, m))),
+      item.example ? el('div', { class: 'ex' }, el('span', { class: 'la' }, item.example.la), ' = ', item.example.de) : null,
+      item.hook ? el('p', { class: 'small muted' }, 'Merkhilfe (Buch): ', item.hook) : null,
+      item.explain ? el('p', { class: 'small' }, item.explain) : null);
+    setFooter(ctx, [el('button', { onclick: () => ctx.done('seen', { known: true }) }, 'Kenne ich schon'), primaryBtn('Weiter', () => ctx.done('seen', { known: false }))]);
+    return;
+  }
+  const correct = item.meanings.join(', ');
+  if (mode === 'mc') {
+    const pool = [];
+    for (const cid of item.confuse || []) { const c = pack.items.find(i => i.id === cid); if (c) pool.push(c.meanings.join(', ')); }
+    for (const c of shuffle(pack.items.filter(i => i.type === 'vocab' && i.id !== item.id))) { if (pool.length >= 8) break; pool.push(c.meanings.join(', ')); }
+    const opts = shuffle([correct, ...[...new Set(pool)].filter(o => o !== correct).slice(0, 3)]);
+    add(ctx.card, ...head, el('p', { class: 'muted' }, 'Was bedeutet das?'));
+    const box = el('div', { class: 'options' });
+    for (const o of opts) add(box, el('button', { onclick: e => {
+      const ok = o === correct; e.currentTarget.classList.add(ok ? 'right' : 'wrong');
+      if (!ok) [...box.children].find(b => b.textContent === correct).classList.add('right');
+      ctx.done(ok ? 'right' : 'wrong', { answer: o, correct, showCorrect: true });
+    } }, o));
+    add(ctx.card, box);
+    setFooter(ctx, [el('button', { class: 'btn-big', onclick: () => ctx.done('wrong', { answer: '(weiß nicht)', correct }) }, 'Weiß ich nicht')]);
+    return;
+  }
+  const all = mode === 'all';
+  const inp = textInput(ctx, all ? 'Alle Bedeutungen, mit Komma getrennt' : 'Bedeutung auf Deutsch', () => check());
+  add(ctx.card, ...head, el('p', { class: 'muted' }, all ? `Schreibe alle ${item.meanings.length} Bedeutungen aus dem Buch auf.` : 'Was bedeutet das? (eine Bedeutung reicht)'), inp);
+  function check() {
+    if (!inp.value.trim()) { toast('Schreib eine Antwort – raten ist erlaubt!'); return; }
+    const m = markMeanings(inp.value, item.meanings, all ? 'all' : 'one');
+    let msg = null;
+    if (m.wrongParts.length) msg = `„${m.wrongParts.join('“, „')}“ gehört nicht dazu.`;
+    else if (m.result === 'partial') msg = `${m.matched.size} von ${item.meanings.length} Bedeutungen.`;
+    ctx.done(m.result, { answer: inp.value, correct, showCorrect: true, notes: m.notes, articles: m.articles, msg });
+  }
+  setFooter(ctx, [primaryBtn('Prüfen', check)]);
+};
+RENDER.typed = ctx => {
+  const { item, pack } = ctx.entry;
+  const inp = textInput(ctx, ctx.lang === 'la' ? 'Antwort auf Latein' : 'Antwort', () => check());
+  add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), el('div', { class: 'prompt' }, item.prompt), item.context ? el('div', { class: 'context' }, item.context) : null, inp);
+  function check() {
+    if (!inp.value.trim()) { toast('Schreib eine Antwort – raten ist erlaubt!'); return; }
+    const m = bestMatch(inp.value, item.answers, { lang: ctx.lang, strict: ctx.strict, eq: ctx.eq });
+    const best = m.answer || item.answers[0];
+    const diff = !m.ok && /\s/.test(best.trim()) && /\s/.test(inp.value.trim()) ? [inp.value, best] : null;
+    ctx.done(m.ok ? 'right' : 'wrong', { answer: inp.value, correct: best, diff, notes: m.notes, msg: m.near ? 'Fast – achte auf die Schreibung.' : null, speak: best });
+  }
+  setFooter(ctx, [hintBtn(ctx), primaryBtn('Prüfen', check)].filter(Boolean));
+};
+RENDER.choice = ctx => {
+  const { item, pack } = ctx.entry;
+  add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), el('div', { class: 'prompt' }, item.prompt), item.context ? el('div', { class: 'context' }, item.context) : null);
+  const order = item.keepOrder || item.grid || item.options.length <= 2 ? item.options.map((o, i) => i) : shuffle(item.options.map((o, i) => i));
+  const box = el('div', { class: 'options' + (item.grid ? ' grid' : '') });
+  for (const i of order) add(box, el('button', { 'data-i': i, onclick: e => {
+    const ok = i === item.answer; e.currentTarget.classList.add(ok ? 'right' : 'wrong');
+    if (!ok) box.querySelector(`[data-i="${item.answer}"]`).classList.add('right');
+    ctx.done(ok ? 'right' : 'wrong', { answer: item.options[i], correct: item.options[item.answer] });
+  } }, item.options[i]));
+  add(ctx.card, box);
+  setFooter(ctx, [hintBtn(ctx) || el('span', { class: 'spacer' })]);
+};
+function highlight(sentence, word) {
+  const target = fold(clean(word)); let done = false;
+  return sentence.split(/(\s+)/).map(tok => { if (!done && fold(clean(tok)) === target) { done = true; return el('mark', null, tok); } return tok; });
+}
+RENDER.kasus = ctx => {
+  const { item, pack } = ctx.entry; let k = null, n = null;
+  const seg = (opts, set) => { const b = el('div', { class: 'seg' }); for (const o of opts) add(b, el('button', { onclick: e => { set(o); b.querySelectorAll('button').forEach(x => x.classList.toggle('sel', x === e.currentTarget)); btn.disabled = !(k && n); } }, o)); return b; };
+  const btn = primaryBtn('Prüfen', () => {
+    const ok = k === item.kasus && n === item.numerus;
+    ctx.done(ok ? 'right' : 'wrong', { answer: `${k} ${n}`, correct: `${item.kasus} ${item.numerus}` });
+  }, true);
+  add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), el('div', { class: 'prompt' }, `Bestimme Kasus und Numerus von „${item.word}“.`),
+    el('div', { class: 'context' }, highlight(item.sentence, item.word)), el('div', { class: 'small muted' }, 'Kasus'), seg(KASUS, v => { k = v; }), el('div', { class: 'small muted' }, 'Numerus'), seg(['Singular', 'Plural'], v => { n = v; }));
+  setFooter(ctx, [hintBtn(ctx), btn].filter(Boolean));
+};
+RENDER.cloze = ctx => {
+  const { item, pack } = ctx.entry;
+  const parts = item.text.split('___'), inputs = [];
+  const line = el('div', { class: 'cloze' });
+  parts.forEach((p, i) => {
+    add(line, p);
+    if (i < parts.length - 1) {
+      const w = Math.max(...item.answers[i].map(a => a.length)) + 2;
+      const inp = textInput(ctx, '…', () => { if (i < inputs.length - 1) inputs[i + 1].focus(); else check(); });
+      inp.style.width = `${Math.max(3, w)}ch`; inp.setAttribute('aria-label', 'Lücke ' + (i + 1)); inputs.push(inp); add(line, inp);
+    }
+  });
+  add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), el('div', { class: 'prompt' }, item.prompt || 'Ergänze die Lücken.'), item.context ? el('div', { class: 'context' }, item.context) : null, line);
+  function check() {
+    if (inputs.some(i => !i.value.trim())) { toast('Fülle alle Lücken aus.'); return; }
+    let allOk = true; const notes = new Set();
+    inputs.forEach((inp, i) => { const m = bestMatch(inp.value, item.answers[i], { lang: ctx.lang, strict: ctx.strict, eq: ctx.eq }); inp.classList.add(m.ok ? 'ok' : 'no'); if (!m.ok) allOk = false; m.notes.forEach(n => notes.add(n)); });
+    const filled = parts.map((p, i) => p + (i < parts.length - 1 ? item.answers[i][0] : '')).join('');
+    ctx.done(allOk ? 'right' : 'wrong', { answer: inputs.map(i => i.value).join(' | '), correct: filled, showCorrect: true, notes: [...notes], speak: filled });
+  }
+  setFooter(ctx, [hintBtn(ctx), primaryBtn('Prüfen', check)].filter(Boolean));
+};
+RENDER.fix = ctx => {
+  const { item, pack } = ctx.entry;
+  const ta = textInput(ctx, 'Verbesserter Satz', () => check(), true); ta.value = item.wrong;
+  add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), item.latin ? el('div', { class: 'latin' }, item.latin) : null,
+    el('p', { class: 'muted' }, 'Diese Übersetzung hat genau einen Fehler. Verbessere ihn direkt im Satz:'), ta);
+  function check() {
+    if (clean(ta.value) === clean(item.wrong)) { toast('Du hast noch nichts verändert. Finde den Fehler!'); return; }
+    const m = bestMatch(ta.value, item.fixed, { lang: 'de', strict: ctx.strict, eq: ctx.eq });
+    if (m.ok) ctx.done('right', { answer: ta.value, notes: m.notes, correct: m.answer, showCorrect: true, speak: m.answer });
+    else ctx.done('wrong', { answer: ta.value, diff: [ta.value, m.answer], msg: 'Vergleiche Wort für Wort. Hast du beim Verbessern etwas Neues falsch gemacht?' });
+  }
+  setFooter(ctx, [el('button', { onclick: () => { ta.value = item.wrong; ta.focus(); } }, '↺'), primaryBtn('Prüfen', check)]);
+};
+function sentenceTokens(s) { return s.replace(/[„“”"‚‘’«»]/g, '').split(/\s+/).map(w => w.replace(/^[.,!?;:]+|[.,!?;:]+$/g, '')).filter(Boolean); }
+RENDER.sentence = ctx => {
+  const { item, pack } = ctx.entry, rec = ctx.entry.rec;
+  const tilesOk = item.tiles !== false && item.latin;
+  const mode = ctx.q.mode || (tilesOk && (!rec || rec.box < 2) ? 'tiles' : 'typed');
+  add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), item.latin ? el('div', { class: 'latin' }, item.latin) : el('div', { class: 'prompt' }, item.prompt));
+  const finishCheck = given => {
+    const m = bestMatch(given, item.answers, { lang: 'de', strict: false, eq: ctx.eq });
+    const others = item.answers.filter(a => a !== m.answer).slice(0, 4);
+    if (m.ok) { ctx.done('right', { answer: given, notes: m.notes, correct: m.answer, showCorrect: mode === 'typed', others, speak: m.answer }); return null; }
+    return m;
+  };
+  if (mode === 'tiles') {
+    const words = shuffle(sentenceTokens(item.answers[0]).concat(item.extra || []));
+    const lineBox = el('div', { class: 'tiles line' }), bank = el('div', { class: 'tiles' });
+    const chosen = [];
+    words.forEach((w, i) => {
+      const t = el('button', { class: 'tile' }, w);
+      t.onclick = () => { if (t.classList.contains('used')) return; t.classList.add('used'); const c = el('button', { class: 'tile' }, w); c.onclick = () => { c.remove(); t.classList.remove('used'); chosen.splice(chosen.indexOf(c), 1); }; chosen.push(c); add(lineBox, c); };
+      add(bank, t);
+    });
+    add(ctx.card, el('p', { class: 'muted small' }, 'Tippe die Wörter in der richtigen Reihenfolge an. Achtung: Es sind falsche Wörter dabei.'), lineBox, bank);
+    setFooter(ctx, [hintBtn(ctx), primaryBtn('Prüfen', () => {
+      const given = [...lineBox.children].map(c => c.textContent).join(' ');
+      if (!given) { toast('Tippe zuerst Wörter an.'); return; }
+      const m = finishCheck(given);
+      if (m) ctx.done('wrong', { answer: given, diff: [given, m.answer], msg: 'Prüfe Fall, Zahl und Wortstellung.' });
+    })].filter(Boolean));
+    return;
+  }
+  const ta = textInput(ctx, item.latin ? 'Deine Übersetzung' : 'Deine Antwort', () => go2(), true);
+  add(ctx.card, ta);
+  function go2() {
+    if (!ta.value.trim()) { toast('Schreib einen vollständigen Satz.'); return; }
+    const m = finishCheck(ta.value);
+    if (!m) return;
+    // self check
+    ta.disabled = true;
+    const free = !item.latin; // free answer (e.g. Kulturwissen): no word diff, content checklist
+    const [g, e] = free ? [ta.value, el('b', null, m.answer)] : diffNodes(ta.value, m.answer);
+    const checks = free
+      ? ['Stimmt der Inhalt mit dem Muster überein?', 'Ganze Sätze geschrieben?', 'Nomen und Satzanfang groß, Punkt am Ende?']
+      : ['Jedes Wort übersetzt? Bedeutung aus dem Buch?', 'Zeit gleich (Präsens bleibt Präsens)?', 'Singular/Plural gleich?', 'Fall nach der Präposition richtig (mit + Dativ …)?'];
+    const sg = el('div', { class: 'fb partial' }, el('div', { class: 'title' }, 'Vergleiche selbst'),
+      el('div', { class: 'line small' }, 'Du: ', g), el('div', { class: 'line' }, 'Muster: ', e),
+      item.answers.length > 1 ? el('details', { class: 'line small' }, el('summary', null, 'Weitere richtige Lösungen'), item.answers.filter(a => a !== m.answer).map(o => el('div', null, '• ' + o))) : null,
+      el('ul', { class: 'check-list' }, checks.map(c => el('li', null, c))),
+      el('p', { class: 'small muted' }, free ? 'Andere Worte sind auch richtig, wenn der Inhalt stimmt. Sei ehrlich zu dir!' : 'Andere Wortstellung ist oft auch richtig. Sei ehrlich zu dir!'),
+      el('div', { class: 'selfgrade' },
+        el('button', { class: 'keep', onclick: () => ctx.done('right', { answer: ta.value, correct: m.answer, showCorrect: true, speak: m.answer }) }, '✓ Richtig (nur kleine Punkte)'),
+        el('button', { class: 'keep', onclick: () => ctx.done('partial', { answer: ta.value, correct: m.answer, speak: m.answer }) }, '≈ Ein Fehler'),
+        el('button', { class: 'keep', onclick: () => ctx.done('wrong', { answer: ta.value, correct: m.answer, speak: m.answer }) }, '✗ Mehrere Fehler')));
+    add(ctx.fb, sg); setFooter(ctx, []); sg.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+  setFooter(ctx, [hintBtn(ctx), primaryBtn('Prüfen', go2)].filter(Boolean));
+};
+RENDER.dictation = ctx => {
+  const { item, pack } = ctx.entry, lang = item.lang || pack.lang || 'de';
+  const inp = textInput(ctx, 'Schreibe, was du hörst', () => check());
+  const can = 'speechSynthesis' in window;
+  const play = el('button', { class: 'btn-big speak keep', onclick: () => speak(item.say, lang, true) }, '🔊 Anhören');
+  const slow = el('button', { class: 'btn-sm keep', onclick: () => speak(item.say, lang, true, 0.6) }, '🐢 langsam');
+  add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), el('div', { class: 'prompt' }, 'Hör zu und schreib genau.'), can ? play : el('button', { class: 'keep', onclick: e => { e.currentTarget.textContent = item.say; setTimeout(() => { e.currentTarget.textContent = 'Nochmal zeigen'; }, 2500); } }, 'Wort zeigen (2 Sek.)'), can ? el('p', null, slow) : null, inp);
+  if (can) setTimeout(() => speak(item.say, lang, true), 250);
+  function check() {
+    if (!inp.value.trim()) { toast('Schreib, was du gehört hast.'); return; }
+    const m = bestMatch(inp.value, item.answers, { lang, strict: item.strict !== false, eq: null });
+    ctx.done(m.ok ? 'right' : 'wrong', { answer: inp.value, diff: m.ok ? null : [inp.value, item.answers[0]], correct: item.answers[0], notes: m.notes, msg: m.near ? 'Fast! Achte auf Groß-/Kleinschreibung und Umlaute.' : null });
+  }
+  setFooter(ctx, [primaryBtn('Prüfen', check)]);
+};
+
+/* ------------------------------------------------------------------ speech */
+function speak(text, lang, force, rate) {
+  if (!('speechSynthesis' in window)) return false;
+  const code = lang === 'en' ? 'en' : lang === 'la' ? 'it' : 'de';
+  const u = new SpeechSynthesisUtterance(text);
+  const v = speechSynthesis.getVoices().find(v => v.lang && v.lang.toLowerCase().startsWith(code));
+  u.lang = v ? v.lang : (code === 'en' ? 'en-GB' : code === 'it' ? 'it-IT' : 'de-DE'); if (v) u.voice = v;
+  u.rate = rate || 0.9; speechSynthesis.cancel(); speechSynthesis.speak(u); return true;
+}
+
+/* ------------------------------------------------------------------ view: summary */
+function viewSummary() {
+  if (!S) return viewHome();
+  const n = S.right + S.wrong + S.partial, today = Math.round((cur.prog.days[dayStr()] || 0) / 60);
+  const box = el('div', null, el('div', { class: 'big-emoji' }, S.wrong === 0 && n ? '🏆' : '💪'), el('h1', { class: 'center' }, n ? 'Geschafft!' : 'Beendet'),
+    el('div', { class: 'stats' }, el('div', { class: 'stat' }, el('b', null, S.right), el('span', { class: 'small muted' }, 'richtig')), el('div', { class: 'stat' }, el('b', null, S.wrong + S.partial), el('span', { class: 'small muted' }, 'noch üben'))),
+    el('p', { class: 'center' }, `🔥 ${streak()} Tage in Folge · ${today} Minuten heute`));
+  if (S.wrongKeys.length) {
+    const c = el('div', { class: 'card' }, el('h3', null, 'Diese kommen bald wieder:'));
+    for (const k of S.wrongKeys) { const e = entryByKey(k); if (e) add(c, el('div', { class: 'list-item' }, el('div', { class: 'spacer' }, itemLabel(e.item), el('div', { class: 'small muted' }, correctLabel(e.item))))); }
+    add(box, c);
+  }
+  add(box, el('button', { class: 'btn-pri btn-big', onclick: () => startSession(S.mode, S.arg) }, 'Noch eine Runde'), el('p'), el('button', { class: 'btn-big', onclick: () => { S = null; go('home'); } }, 'Fertig'));
+  return box;
+}
+function itemLabel(it) {
+  return ({ vocab: it.term, typed: it.prompt + (it.context ? ' – ' + it.context : ''), choice: it.prompt + (it.context ? ' – ' + it.context : ''), kasus: `${it.word} (${it.sentence})`, cloze: it.text, fix: (it.latin ? it.latin + ' → ' : '') + it.wrong, sentence: it.latin || it.prompt, dictation: 'Diktat: ' + it.say })[it.type] || it.id;
+}
+function correctLabel(it) {
+  return ({ vocab: (it.meanings || []).join(', '), typed: (it.answers || [])[0], choice: (it.options || [])[it.answer], kasus: `${it.kasus} ${it.numerus}`, cloze: (it.answers || []).map(a => a[0]).join(' | '), fix: (it.fixed || [])[0], sentence: (it.answers || [])[0], dictation: (it.answers || [])[0] })[it.type] || '';
+}
+
+/* ------------------------------------------------------------------ parents (English) */
+function withPin(fn) {
+  if (!meta.pin) return fn();
+  const inp = el('input', { type: 'password', inputmode: 'numeric', maxlength: 8, placeholder: 'PIN' });
+  modal(el('div', null, el('h2', null, 'Parent PIN'), inp, el('p'), el('button', { class: 'btn-pri btn-big', onclick: () => { if (inp.value === meta.pin) { closeModal(); fn(); } else toast('Wrong PIN'); } }, 'OK')));
+  setTimeout(() => inp.focus(), 50);
+}
+function viewParent() {
+  const p = profile(), box = el('div', null, topBack('Parents'));
+  add(box, el('div', { class: 'row wrap' }, meta.profiles.map(pr => el('button', { class: pr.id === meta.active ? 'btn-pri btn-sm' : 'btn-sm', onclick: () => { meta.active = pr.id; saveMeta(); cur = null; go('parent'); } }, pr.emoji + ' ' + pr.name))));
+  // exams
+  const exams = el('div', { class: 'card' }, el('h3', null, 'Packs and test dates'));
+  if (!Object.keys(cur.packs).length) add(exams, el('p', { class: 'muted' }, 'No pack yet for ' + p.name + '.'));
+  for (const pack of Object.values(cur.packs)) {
+    const d = examDateOf(pack) || '';
+    const inp = el('input', { type: 'date', value: d, onchange: e => { cur.prog.exams[pack.id] = e.target.value || null; saveProg(); toast('Saved'); } });
+    add(exams, el('div', { class: 'list-item' }, el('div', { class: 'spacer' }, el('b', null, pack.title), el('div', { class: 'small muted' }, `${pack.items.length} items · version ${pack.version || '–'}${pack.exam ? ' · ' + (pack.exam.title || 'test') : ''}`),
+      pack.exam ? el('div', { class: 'row' }, el('span', { class: 'small' }, 'Test date:'), inp) : null),
+      el('button', { class: 'btn-sm btn-danger', onclick: () => { if (confirm(`Remove "${pack.title}" for ${p.name}? Progress for its items is kept in case you import it again.`)) { delete cur.packs[pack.id]; savePacks(); go('parent'); } } }, 'Remove')));
+  }
+  add(exams, el('button', { class: 'btn-pri', onclick: () => go('import') }, 'Import pack'));
+  add(box, exams);
+  // activity
+  const days = []; for (let i = 13; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); days.push(d); }
+  const mins = days.map(d => Math.round((cur.prog.days[dayStr(d)] || 0) / 60)), max = Math.max(15, ...mins);
+  const week = cur.prog.sessions.filter(s => s.at > Date.now() - 7 * DAY);
+  add(box, el('div', { class: 'card' }, el('h3', null, 'Last 14 days (minutes)'),
+    el('div', { class: 'days' }, mins.map(m => el('div', { style: `height:${Math.round(100 * m / max)}%`, title: m + ' min' }))),
+    el('div', { class: 'days-l' }, days.map((d, i) => el('span', null, i % 2 ? '' : d.getDate() + '.'))),
+    el('p', { class: 'small' }, `Streak ${streak()} days · ${week.length} sessions this week · ${week.reduce((a, s) => a + s.n, 0)} answers, ${week.reduce((a, s) => a + s.right, 0)} right`)));
+  // topics
+  const ts = topicStats();
+  const tc = el('div', { class: 'card' }, el('h3', null, 'Topics (share of items learned to the 5th repetition)'));
+  for (const [tid, s] of Object.entries(ts).sort((a, b) => a[1].conf - b[1].conf)) add(tc, el('div', { class: 'topic' }, el('div', { class: 'name small' }, topicTitle(tid), el('div', { class: 'muted' }, `${s.seen}/${s.n} practised · ${s.safe} safe · ${s.wrong} last answer wrong`)), el('div', { class: 'bar' }, el('div', { style: `width:${Math.round(100 * s.conf)}%` })), el('span', { class: 'small' }, Math.round(100 * s.conf) + '%')));
+  add(box, tc);
+  // mistakes
+  const mist = allEntries().filter(x => x.rec && x.rec.wrong).sort((a, b) => b.rec.wrong - a.rec.wrong || (b.rec.lastAt || 0) - (a.rec.lastAt || 0)).slice(0, 30);
+  const mc = el('div', { class: 'card' }, el('h3', null, 'Most frequent mistakes'));
+  if (!mist.length) add(mc, el('p', { class: 'muted' }, 'None yet.'));
+  else add(mc, el('table', { class: 'mist' }, el('tr', null, el('td', null, el('b', null, 'Item')), el('td', null, el('b', null, 'Wrong')), el('td', null, el('b', null, 'Now'))),
+    mist.map(x => el('tr', null, el('td', null, itemLabel(x.item), el('div', { class: 'small muted' }, '✓ ' + correctLabel(x.item)), x.rec.wa.length ? el('div', { class: 'small', style: 'color:var(--bad)' }, '✗ ' + x.rec.wa.join(' · ')) : null), el('td', null, x.rec.wrong + '×'), el('td', null, statusPill(x.rec))))));
+  add(box, mc);
+  // flags
+  const fc = el('div', { class: 'card' }, el('h3', null, `Flagged by ${p.name} (${cur.prog.flags.length})`));
+  for (const f of cur.prog.flags.slice(-20).reverse()) { const e = entryByKey(f.key); add(fc, el('div', { class: 'list-item' }, el('div', { class: 'spacer small' }, e ? itemLabel(e.item) : f.key, e ? el('div', { class: 'muted' }, '✓ ' + correctLabel(e.item) + ' · id ' + e.item.id) : null, f.note ? el('div', null, '“' + f.note + '”') : null))); }
+  if (cur.prog.flags.length) add(fc, el('button', { class: 'btn-sm', onclick: () => { if (confirm('Clear all flags?')) { cur.prog.flags = []; saveProg(); go('parent'); } } }, 'Clear flags'));
+  add(box, fc);
+  // report
+  add(box, el('div', { class: 'card' }, el('h3', null, 'Report for Claude'), el('p', { class: 'small muted' }, 'Copy this and paste it into your Claude project to get a follow-up pack that drills the weak spots.'),
+    el('button', { class: 'btn-pri', onclick: () => { const t = buildReport(); (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('Copied'), () => modal(el('div', null, el('h3', null, 'Report'), el('textarea', { style: 'min-height:50vh' }, t)))); } }, 'Copy report'),
+    ' ', el('button', { onclick: () => modal(el('div', null, el('h3', null, 'Report'), el('textarea', { style: 'min-height:60vh' }, buildReport()))) }, 'Show')));
+  // settings
+  const len = el('select', { onchange: e => { cur.prog.settings.len = +e.target.value; saveProg(); } }, [10, 15, 20, 25, 30].map(v => el('option', { value: v, selected: cur.prog.settings.len === v }, v + ' items')));
+  const nm = el('select', { onchange: e => { cur.prog.settings.newMax = +e.target.value; saveProg(); } }, [3, 5, 8, 12, 15].map(v => el('option', { value: v, selected: cur.prog.settings.newMax === v }, v + ' new')));
+  add(box, el('div', { class: 'card' }, el('h3', null, 'Settings for ' + p.name), el('p', { class: 'small' }, 'Items per session'), len, el('p', { class: 'small' }, 'Max. new items per session'), nm));
+  // profiles + pin + backup
+  add(box, el('div', { class: 'card' }, el('h3', null, 'Profiles'),
+    meta.profiles.map(pr => el('div', { class: 'list-item' }, el('span', null, pr.emoji), el('div', { class: 'spacer' }, pr.name),
+      el('button', { class: 'btn-sm', onclick: () => modal(el('div', null, el('h2', null, 'Edit profile'), profileForm(v => { Object.assign(pr, v); saveMeta(); closeModal(); go('parent'); }, pr))) }, 'Edit'),
+      el('button', { class: 'btn-sm btn-danger', onclick: () => deleteProfile(pr) }, 'Delete'))),
+    el('button', { onclick: () => modal(el('div', null, el('h2', null, 'New profile'), profileForm(v => { const keep = meta.active; addProfile(v); meta.active = keep; saveMeta(); closeModal(); go('parent'); }))) }, '+ Add profile'),
+    el('h3', null, 'Parent PIN'), el('p', { class: 'small muted' }, meta.pin ? 'A PIN protects this page.' : 'Optional: protect this page with a PIN.'),
+    el('button', { onclick: () => { const v = prompt('New PIN (digits, empty = no PIN)', ''); if (v === null) return; meta.pin = v.trim() || null; saveMeta(); toast(meta.pin ? 'PIN set' : 'PIN removed'); go('parent'); } }, meta.pin ? 'Change PIN' : 'Set PIN')));
+  add(box, el('div', { class: 'card' }, el('h3', null, 'Backup'), el('p', { class: 'small muted' }, 'All profiles, packs and progress live only on this device. Download a backup now and then (and before changing phones).'),
+    el('button', { onclick: downloadBackup }, 'Download backup'), ' ', el('button', { onclick: () => restoreBackup() }, 'Restore backup')));
+  add(box, el('p', { class: 'small muted center' }, 'Lernzeit ' + VERSION));
+  return box;
+}
+function deleteProfile(pr) {
+  if (!confirm(`Delete ${pr.name} with all packs and progress on this device?`)) return;
+  store.del('lz.packs.' + pr.id); store.del('lz.prog.' + pr.id);
+  meta.profiles = meta.profiles.filter(x => x.id !== pr.id);
+  if (meta.active === pr.id) meta.active = meta.profiles[0] ? meta.profiles[0].id : null;
+  saveMeta(); cur = null; meta.profiles.length ? go('parent') : go('home');
+}
+function buildReport() {
+  const p = profile(), ts = topicStats(), lines = [];
+  lines.push(`Lernzeit report – ${p.name} – ${dayStr()}`);
+  for (const pack of Object.values(cur.packs)) { const ex = activeExam(pack); lines.push(`Pack: ${pack.title} (id ${pack.id}, version ${pack.version || '-'})${ex ? `; ${ex.title} on ${ex.date || 'date unknown'}` : ''}`); }
+  const week = cur.prog.sessions.filter(s => s.at > Date.now() - 7 * DAY);
+  lines.push(`Last 7 days: ${week.length} sessions, ${Math.round(week.reduce((a, s) => a + (s.secs || 0), 0) / 60)} min, ${week.reduce((a, s) => a + s.n, 0)} answers, ${week.reduce((a, s) => a + s.right, 0)} right.`);
+  lines.push('', 'Topics (confidence = share of items through the 5th repetition):');
+  for (const [tid, s] of Object.entries(ts).sort((a, b) => a[1].conf - b[1].conf)) lines.push(`- ${topicTitle(tid)} [${tid}]: ${Math.round(100 * s.conf)}% (${s.seen}/${s.n} practised, last answer wrong on ${s.wrong})`);
+  lines.push('', 'Most frequent mistakes (item | correct | wrong answers given | times wrong):');
+  for (const x of allEntries().filter(x => x.rec && x.rec.wrong).sort((a, b) => b.rec.wrong - a.rec.wrong).slice(0, 40))
+    lines.push(`- [${x.item.id}] ${itemLabel(x.item)} | ${correctLabel(x.item)} | ${x.rec.wa.join(' / ') || '-'} | ${x.rec.wrong}x, now ${x.rec.box >= SAFE ? 'safe' : 'repetition ' + x.rec.box + '/5'}`);
+  if (cur.prog.flags.length) { lines.push('', 'Items the child flagged as possibly wrong:'); for (const f of cur.prog.flags) { const e = entryByKey(f.key); lines.push(`- [${f.key}] ${e ? itemLabel(e.item) + ' | ' + correctLabel(e.item) : ''} | note: ${f.note || '-'}`); } }
+  return lines.join('\n');
+}
+
+/* ------------------------------------------------------------------ import / backup */
+function viewImport() {
+  const box = el('div', null, el('div', { class: 'topbar' }, el('button', { class: 'btn-ghost', onclick: () => go('parent') }, '← Back'), el('h1', { class: 'spacer', style: 'font-size:1.2rem' }, 'Import pack')));
+  const ta = el('textarea', { placeholder: 'Paste the pack JSON from Claude here …', style: 'min-height:140px', autocomplete: 'off', spellcheck: 'false' });
+  const file = el('input', { type: 'file', accept: '.json,application/json,text/plain', class: 'hidden', onchange: async e => { const f = e.target.files[0]; if (f) { ta.value = await f.text(); check(); } } });
+  const out = el('div');
+  function check() {
+    out.innerHTML = '';
+    let p; try { p = JSON.parse(ta.value.trim().replace(/^```(json)?|```$/g, '')); } catch (e) { add(out, el('div', { class: 'fb wrong' }, el('div', { class: 'title' }, 'Not valid JSON'), el('div', { class: 'small' }, e.message))); return; }
+    const v = validatePack(p);
+    if (v.errs.length) { add(out, el('div', { class: 'fb wrong' }, el('div', { class: 'title' }, 'This pack has errors'), v.errs.map(x => el('div', { class: 'small' }, '• ' + x)), el('p', { class: 'small' }, 'Send these lines back to Claude and ask for a corrected pack.'))); return; }
+    normalizePack(p);
+    const counts = {}; for (const it of p.items) counts[it.type] = (counts[it.type] || 0) + 1;
+    const checks = meta.profiles.map(pr => el('label', { class: 'list-item' }, el('input', { type: 'checkbox', value: pr.id, checked: pr.id === meta.active, style: 'width:auto' }), pr.emoji + ' ' + pr.name));
+    add(out, el('div', { class: 'fb right' }, el('div', { class: 'title' }, p.title),
+      el('div', { class: 'small' }, `${p.items.length} items: ` + Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(', ')),
+      el('div', { class: 'small' }, `${(p.topics || []).length} topics · subject ${p.subject || '–'} · language ${p.lang || '–'}${p.exam ? ' · test: ' + (p.exam.title || '') + ' ' + (p.exam.date || '(date open)') : ''}`),
+      v.warns.length ? el('details', { class: 'small' }, el('summary', null, v.warns.length + ' notes'), v.warns.map(x => el('div', null, '• ' + x))) : null),
+      el('p', null, 'Import for:'), ...checks, el('p'),
+      el('button', { class: 'btn-pri btn-big', onclick: () => {
+        const ids = checks.map(c => c.querySelector('input')).filter(i => i.checked).map(i => i.value);
+        if (!ids.length) { toast('Choose at least one profile.'); return; }
+        const notes = [];
+        for (const pid of ids) {
+          const packs = store.get('lz.packs.' + pid, {}); const old = packs[p.id];
+          if (old) { const oldIds = new Set(old.items.map(i => i.id)); const nNew = p.items.filter(i => !oldIds.has(i.id)).length; notes.push(`updated (${nNew} new items, progress kept)`); }
+          packs[p.id] = p; store.set('lz.packs.' + pid, packs);
+        }
+        cur = null; toast('Imported ' + (notes[0] || '')); go('parent');
+      } }, 'Import'));
+  }
+  add(box, el('div', { class: 'card' }, el('p', { class: 'small muted' }, 'Choose the .json file Claude made, or paste its text.'),
+    el('button', { class: 'btn-pri', onclick: () => file.click() }, 'Choose file'), file, el('p'), ta, el('p'), el('button', { onclick: check }, 'Check pasted text')), out);
+  return box;
+}
+function downloadBackup() {
+  const data = {}; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.startsWith('lz.')) data[k] = localStorage.getItem(k); }
+  const blob = new Blob([JSON.stringify({ app: 'lernzeit', version: VERSION, at: new Date().toISOString(), data })], { type: 'application/json' });
+  const a = el('a', { href: URL.createObjectURL(blob), download: `lernzeit-backup-${dayStr()}.json` }); add(document.body, a); a.click(); a.remove();
+}
+function restoreBackup() {
+  const f = el('input', { type: 'file', accept: '.json,application/json' });
+  f.onchange = async () => {
+    try {
+      const b = JSON.parse(await f.files[0].text());
+      if (b.app !== 'lernzeit' || !b.data) throw new Error('Not a Lernzeit backup');
+      if (!confirm('Replace everything on this device with the backup from ' + (b.at || '?').slice(0, 10) + '?')) return;
+      Object.keys(localStorage).filter(k => k.startsWith('lz.')).forEach(k => localStorage.removeItem(k));
+      for (const [k, v] of Object.entries(b.data)) localStorage.setItem(k, v);
+      meta = store.get('lz.meta', { profiles: [], active: null, pin: null }); cur = null; toast('Backup restored'); go('home');
+    } catch (e) { toast('Restore failed: ' + e.message, 5000); }
+  };
+  f.click();
+}
+
+/* ------------------------------------------------------------------ start */
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && view !== 'practice') location.reload(); });
+}
+if ('speechSynthesis' in window) speechSynthesis.getVoices();
+if (meta.active && !meta.profiles.find(p => p.id === meta.active)) meta.active = meta.profiles[0] ? meta.profiles[0].id : null;
+history.replaceState({ v: 'home' }, '');
+render();
