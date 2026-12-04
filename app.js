@@ -1,6 +1,6 @@
 /* Lernzeit – practice what school asks for. Personal use, no tracking, data stays on the device. */
 'use strict';
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 
 /* ------------------------------------------------------------------ helpers */
 const $ = (s, r = document) => r.querySelector(s);
@@ -41,7 +41,7 @@ function loadProfile(pid) {
   const prog = store.get('lz.prog.' + pid, null) || {};
   prog.items = prog.items || {}; prog.sessions = prog.sessions || []; prog.days = prog.days || {};
   prog.flags = prog.flags || []; prog.exams = prog.exams || {};
-  prog.settings = Object.assign({ len: 15, newMax: 8 }, prog.settings || {});
+  prog.settings = Object.assign({ len: 15, newMax: 8, play: 'kampf', zeit: 'leicht', boss: 'more', pts: 10, ptsDay: 30 }, prog.settings || {});
   cur = { pid, packs, prog, eq: {} };
   for (const p of Object.values(packs)) cur.eq[p.id] = buildEq(p.equivalents);
 }
@@ -105,6 +105,8 @@ const NOTE_TEXT = {
   case: 'Kleiner Punkt: Groß- und Kleinschreibung beachten.',
   umlaut: 'Kleiner Punkt: Umlaute (ä, ö, ü) und ß beachten.',
   article: 'Artikel mitlernen!',
+  strict_case: 'Groß- und Kleinschreibung zählt hier: Satzanfang groß, höfliches „Sie“ groß.',
+  strict_umlaut: 'Umlaute (ä, ö, ü) und ß zählen hier.',
 };
 
 /* ------------------------------------------------------------------ meanings (vocab) */
@@ -167,18 +169,28 @@ function validatePack(p) {
   if (!Array.isArray(p.items) || !p.items.length) { errs.push('"items" fehlt oder ist leer.'); return { errs, warns }; }
   const ids = new Set(), topicIds = new Set((p.topics || []).map(t => t.id));
   const need = (it, f, cond) => { if (!cond) errs.push(`Item ${it.id || '?'}: ${f} fehlt oder ist falsch.`); };
+  const idList = x => Array.isArray(x) && x.every(t => typeof t === 'string');
+  if (p.fehlerarten != null && !(Array.isArray(p.fehlerarten) && p.fehlerarten.every(f => f && typeof f.id === 'string'))) errs.push('"fehlerarten" muss eine Liste von { "id", "title", … } sein.');
   for (const it of p.items) {
     if (!it.id) { errs.push('Ein Item hat keine "id".'); continue; }
     if (ids.has(it.id)) errs.push(`Item-id doppelt: ${it.id}`); ids.add(it.id);
     if (!TYPES.includes(it.type)) { errs.push(`Item ${it.id}: unbekannter type "${it.type}".`); continue; }
+    if (it.topics != null && !idList(it.topics)) { errs.push(`Item ${it.id}: "topics" muss eine Liste von Texten sein.`); continue; }
+    if (it.fehler != null) need(it, 'fehler', idList(it.fehler));
     const arr = x => Array.isArray(x) && x.length > 0;
     switch (it.type) {
       case 'vocab': need(it, 'term', it.term); need(it, 'meanings', arr(it.meanings)); break;
       case 'typed': need(it, 'prompt', it.prompt); need(it, 'answers', arr(it.answers)); break;
-      case 'choice': need(it, 'prompt', it.prompt); need(it, 'options', arr(it.options)); need(it, 'answer', Number.isInteger(it.answer) && it.answer >= 0 && it.answer < (it.options || []).length); break;
+      case 'choice': { need(it, 'prompt', it.prompt); need(it, 'options', arr(it.options));
+        const okIdx = a => Number.isInteger(a) && a >= 0 && a < (it.options || []).length;
+        need(it, 'answer', Array.isArray(it.answer) ? (it.answer.length > 0 && it.answer.every(okIdx) && new Set(it.answer).size === it.answer.length) : okIdx(it.answer)); break; }
       case 'kasus': need(it, 'sentence', it.sentence); need(it, 'word', it.word); need(it, 'kasus', KASUS.includes(it.kasus)); need(it, 'numerus', ['Singular', 'Plural'].includes(it.numerus)); break;
-      case 'cloze': need(it, 'text', it.text); need(it, 'answers', arr(it.answers) && it.text && it.text.split('___').length - 1 === it.answers.length && it.answers.every(arr)); break;
-      case 'fix': need(it, 'wrong', it.wrong); need(it, 'fixed', arr(it.fixed)); break;
+      case 'cloze': need(it, 'text', it.text); need(it, 'answers', arr(it.answers) && it.text && it.text.split('___').length - 1 === it.answers.length && it.answers.every(arr));
+        if (it.gap_fehler) need(it, 'gap_fehler', Array.isArray(it.gap_fehler) && it.gap_fehler.length === (it.answers || []).length && it.gap_fehler.every(g => g == null || idList(g))); break;
+      case 'fix': need(it, 'wrong', it.wrong); need(it, 'fixed', arr(it.fixed));
+        // the check ignores punctuation, quotes and hyphens, so such a mistake could never be corrected
+        if (it.wrong && arr(it.fixed) && it.fixed.some(f => clean(f) === clean(it.wrong))) errs.push(`Item ${it.id}: der Fehler steckt nur in Satzzeichen, Anführungszeichen oder Bindestrichen – das kann die App nicht prüfen.`);
+        break;
       case 'sentence': need(it, 'latin/from oder prompt', it.latin || it.from || it.prompt); need(it, 'answers', arr(it.answers)); break;
       case 'dictation': need(it, 'say', it.say); need(it, 'answers', arr(it.answers)); break;
     }
@@ -218,7 +230,7 @@ function activeExam(pack) {
 }
 function inFocus(x) {
   const ex = x.pack.exam;
-  if (!ex || !activeExam(x.pack)) return true;
+  if (!ex || !activeExam(x.pack) || !((ex.chapters || []).length || (ex.topics || []).length)) return true;
   const ch = x.item.chapter || [];
   return ch.some(c => (ex.chapters || []).includes(c)) || x.item.topics.some(t => (ex.topics || []).includes(t));
 }
@@ -235,26 +247,53 @@ function nextDue(box, pack) {
   if (t && t > Date.now()) ms = Math.min(ms, Math.max(3 * H, (t - Date.now()) / 2));
   return Date.now() + ms;
 }
-function applyResult(entry, result, answerText) {
+function streakOf(rec) { return rec.st != null ? rec.st : (rec.last === 'right' ? 1 : 0); }
+function applyResult(entry, result, answerText, fehler) {
   const rec = getRec(entry.key);
+  const st = streakOf(rec);
   rec.seen++; rec.lastAt = Date.now(); rec.last = result;
-  if (result === 'right') { rec.right++; rec.box = Math.min(rec.box + 1, 6); rec.due = nextDue(rec.box, entry.pack); }
-  else if (result === 'partial') { rec.partial++; rec.due = nextDue(Math.max(1, Math.min(rec.box, 2)), entry.pack); }
-  else { rec.wrong++; rec.box = 0; rec.due = Date.now(); if (answerText) { rec.wa.unshift(String(answerText).slice(0, 200)); rec.wa = rec.wa.slice(0, 3); } }
+  if (result === 'right') { rec.right++; rec.st = st + 1; rec.box = Math.min(rec.box + 1, 6); rec.due = nextDue(rec.box, entry.pack); }
+  else {
+    rec.st = 0; rec.fe = (fehler && fehler.length ? fehler : entry.item.fehler) || [];
+    if (result === 'partial') { rec.partial++; rec.due = nextDue(Math.max(1, Math.min(rec.box, 2)), entry.pack); }
+    else { rec.wrong++; rec.box = 0; rec.due = Date.now(); }
+    if (answerText) { rec.wa.unshift(String(answerText).slice(0, 200)); rec.wa = rec.wa.slice(0, 3); }
+  }
   entry.rec = rec;
 }
-function topicStats() {
+/** an item stays a "mistake" until it was answered right twice in a row */
+function inMistake(x) { return !!(x.rec && (x.rec.wrong > 0 || x.rec.partial > 0) && streakOf(x.rec) < 2); }
+function isFit(x) { return !!(x.rec && x.rec.seen >= 2 && x.rec.last === 'right'); }
+function fitPct(list) { return list.length ? Math.round(100 * list.filter(isFit).length / list.length) : 0; }
+const subjectOf = pack => pack.subject || 'Sonstiges';
+function subjects() { return [...new Set(Object.values(cur.packs).map(subjectOf))].sort(); }
+function packsOf(subj) { return Object.values(cur.packs).filter(p => subjectOf(p) === subj); }
+function fehlerartObj(id) { for (const p of Object.values(cur.packs)) { const f = (p.fehlerarten || []).find(f => f.id === id); if (f) return f; } return { id, title: id }; }
+/** mistake types of a subject: open mistakes now (weighted) plus how often they happened in real tests */
+function fehlerStats(subj) {
   const st = {};
-  for (const x of allEntries()) for (const t of x.item.topics) {
-    const s = st[t] || (st[t] = { n: 0, sum: 0, seen: 0, safe: 0, due: 0, wrong: 0 });
-    s.n++;
+  const get = id => st[id] || (st[id] = { id, open: 0, tests: 0, f: fehlerartObj(id) });
+  for (const p of Object.values(cur.packs)) if (!subj || subjectOf(p) === subj) for (const f of p.fehlerarten || []) { const s = get(f.id); s.tests = Math.max(s.tests, f.tests || 0); }
+  for (const x of allEntries()) if ((!subj || subjectOf(x.pack) === subj) && inMistake(x)) for (const t of (x.rec.fe && x.rec.fe.length ? x.rec.fe : x.item.fehler || [])) get(t).open++;
+  return Object.values(st).filter(s => s.open || s.tests).sort((a, b) => (b.open * 2 + b.tests) - (a.open * 2 + a.tests));
+}
+function topicStats(pack) {
+  const st = {};
+  for (const x of allEntries()) if (!x.item.more && (!pack || x.pack === pack)) for (const t of x.item.topics) {
+    const s = st[t] || (st[t] = { n: 0, sum: 0, seen: 0, safe: 0, due: 0, wrong: 0, fit: 0 });
+    s.n++; if (isFit(x)) s.fit++;
     if (x.rec && x.rec.seen) { s.seen++; s.sum += Math.min(x.rec.box, SAFE) / SAFE; if (x.rec.box >= SAFE) s.safe++; if (x.rec.due <= Date.now()) s.due++; if (x.rec.last === 'wrong') s.wrong++; }
   }
   for (const s of Object.values(st)) s.conf = s.n ? s.sum / s.n : 0;
   return st;
 }
 function topicTitle(tid) { for (const p of Object.values(cur.packs)) { const t = (p.topics || []).find(t => t.id === tid); if (t) return t.title; } return tid; }
-function topicObj(tid) { for (const p of Object.values(cur.packs)) { const t = (p.topics || []).find(t => t.id === tid); if (t) return t; } return null; }
+/** topic ids are per pack: prefer the pack's own topic, then any pack's */
+function topicObj(tid, pk) {
+  const own = pk && (pk.topics || []).find(t => t.id === tid); if (own) return own;
+  for (const p of Object.values(cur.packs)) { const t = (p.topics || []).find(t => t.id === tid); if (t) return t; }
+  return null;
+}
 
 /* ------------------------------------------------------------------ sessions */
 let S = null; // running session
@@ -265,34 +304,70 @@ function interleave(list) {
   while (qs.some(q => q.length)) for (const q of qs) if (q.length) out.push(q.shift());
   return out;
 }
+/** which items a session draws from */
+function sessionFilter(mode, arg) {
+  if (mode === 'today') return () => true;
+  if (mode === 'pack') return x => x.pack.id === arg;
+  if (mode === 'topic') { const [p, t] = String(arg).includes('|') ? String(arg).split('|') : [null, arg]; return x => (!p || x.pack.id === p) && x.item.topics.includes(t); }
+  const subj = String(arg || '').split('|')[0];
+  return x => !subj || subjectOf(x.pack) === subj;
+}
+/** boss questions come from the same subject as the level */
+function bossFilter(mode, arg) {
+  if (mode === 'today') return () => true;
+  let subj = String(arg || '').split('|')[0];
+  if (mode === 'pack' || mode === 'topic') { const pk = cur.packs[mode === 'pack' ? arg : (String(arg).includes('|') ? String(arg).split('|')[0] : '')]; subj = pk ? subjectOf(pk) : ''; }
+  return x => !subj || subjectOf(x.pack) === subj;
+}
 function buildSession(mode, arg) {
   const n = cur.prog.settings.len, now = Date.now();
-  const all = allEntries(), ts = topicStats();
+  const all = allEntries().filter(sessionFilter(mode, arg)), ts = topicStats();
+  const base = all.filter(x => !x.item.more);
   const weakTopic = x => x.item.topics.some(t => ts[t] && ts[t].seen && ts[t].conf < 0.8);
+  const seen = x => x.rec && x.rec.seen;
   let out = [];
-  if (mode === 'today') {
-    const due = all.filter(x => x.rec && x.rec.seen && x.rec.due <= now)
+  if (mode === 'today' || mode === 'pack') {
+    const due = base.filter(x => seen(x) && x.rec.due <= now)
       .sort((a, b) => (inFocus(b) - inFocus(a)) || (weakTopic(b) - weakTopic(a)) || (a.rec.box - b.rec.box) || (b.rec.wrong - a.rec.wrong));
-    const fresh = interleave(all.filter(x => inFocus(x) && !(x.rec && x.rec.seen) && !(x.rec && x.rec.intro))
+    const fresh = interleave(base.filter(x => inFocus(x) && !seen(x) && !(x.rec && x.rec.intro))
       .sort((a, b) => (!!b.item.weak - !!a.item.weak) || (a.idx - b.idx)));
-    const introduced = all.filter(x => x.rec && x.rec.intro && !x.rec.seen);
+    const introduced = base.filter(x => x.rec && x.rec.intro && !x.rec.seen);
     out = introduced.concat(due).slice(0, n);
     const newMax = cur.prog.settings.newMax;
     out = out.concat(fresh.slice(0, Math.max(0, Math.min(newMax, n - out.length))));
     if (out.length < n) {
-      const soon = all.filter(x => inFocus(x) && x.rec && x.rec.seen && x.rec.due > now && x.rec.box < SAFE + 1)
+      const soon = base.filter(x => inFocus(x) && seen(x) && x.rec.due > now && x.rec.box < SAFE + 1)
         .sort((a, b) => (a.rec.box - b.rec.box) || (a.rec.due - b.rec.due));
       out = out.concat(soon.slice(0, n - out.length));
     }
     if (out.length < n) out = out.concat(fresh.slice(newMax, newMax + n - out.length));
   } else if (mode === 'mistakes') {
-    out = all.filter(x => x.rec && x.rec.wrong > 0 && (x.rec.last !== 'right' || x.rec.box < SAFE))
-      .sort((a, b) => ((b.rec.last === 'wrong') - (a.rec.last === 'wrong')) || (b.rec.wrong - a.rec.wrong) || (a.rec.box - b.rec.box)).slice(0, n);
+    const mist = all.filter(inMistake)
+      .sort((a, b) => ((b.rec.last !== 'right') - (a.rec.last !== 'right')) || (b.rec.wrong - a.rec.wrong) || ((b.rec.lastAt || 0) - (a.rec.lastAt || 0)));
+    out = mist.slice(0, n);
+    // train the most frequent mistake types with other items of the same type
+    const types = fehlerStats(String(arg || '').split('|')[0] || null).slice(0, 3).map(f => f.id);
+    if (types.length && out.length < n) {
+      const have = new Set(out.map(x => x.key));
+      const trainers = shuffle(base.filter(x => !have.has(x.key) && (x.item.fehler || []).some(t => types.includes(t)) && !(x.rec && x.rec.box >= SAFE)))
+        .sort((a, b) => (a.rec ? a.rec.box : 1) - (b.rec ? b.rec.box : 1));
+      out = out.concat(trainers.slice(0, n - out.length));
+    }
+  } else if (mode === 'fehlerart') {
+    const tag = String(arg).split('|')[1];
+    const has = x => (x.item.fehler || []).includes(tag) || (x.rec && (x.rec.fe || []).includes(tag));
+    const inT = base.filter(has);
+    out = inT.filter(inMistake).concat(shuffle(inT.filter(x => !inMistake(x) && !(x.rec && x.rec.box >= SAFE))).sort((a, b) => (a.rec ? a.rec.box : 1) - (b.rec ? b.rec.box : 1))).slice(0, n);
+  } else if (mode === 'more') {
+    const more = all.filter(x => x.item.more);
+    const due = more.filter(x => seen(x) && x.rec.due <= now).sort((a, b) => a.rec.box - b.rec.box);
+    const fresh = more.filter(x => !seen(x)).sort((a, b) => a.idx - b.idx);
+    const rest = more.filter(x => seen(x) && x.rec.due > now).sort((a, b) => (a.rec.box - b.rec.box) || (a.rec.due - b.rec.due));
+    out = due.concat(interleave(fresh), rest).slice(0, Math.min(n, 12));
   } else if (mode === 'topic') {
-    const inT = all.filter(x => x.item.topics.includes(arg));
-    const due = inT.filter(x => x.rec && x.rec.seen && x.rec.due <= now).sort((a, b) => a.rec.box - b.rec.box);
-    const fresh = inT.filter(x => !(x.rec && x.rec.seen)).sort((a, b) => (!!b.item.weak - !!a.item.weak) || (a.idx - b.idx));
-    const rest = inT.filter(x => x.rec && x.rec.seen && x.rec.due > now).sort((a, b) => (a.rec.box - b.rec.box) || (a.rec.due - b.rec.due));
+    const due = base.filter(x => seen(x) && x.rec.due <= now).sort((a, b) => a.rec.box - b.rec.box);
+    const fresh = base.filter(x => !seen(x)).sort((a, b) => (!!b.item.weak - !!a.item.weak) || (a.idx - b.idx));
+    const rest = base.filter(x => seen(x) && x.rec.due > now).sort((a, b) => (a.rec.box - b.rec.box) || (a.rec.due - b.rec.due));
     out = due.concat(fresh, rest).slice(0, n);
   }
   const seenKeys = new Set();
@@ -311,16 +386,23 @@ function shuffleLight(list) { // keep priority roughly, avoid same type twice in
 }
 function startSession(mode, arg) {
   const queue = buildSession(mode, arg);
-  if (!queue.length) { toast(mode === 'mistakes' ? 'Keine offenen Fehler – super!' : 'Gerade nichts zu üben. Schau später wieder rein!'); return; }
-  S = { mode, arg, queue, i: 0, start: Date.now(), right: 0, wrong: 0, partial: 0, wrongKeys: [], secs: 0 };
-  go('practice');
+  if (!queue.length) { toast({ mistakes: 'Keine offenen Fehler – super!', more: 'Hier gibt es noch keine Extra-Aufgaben.', fehlerart: 'Dazu gibt es gerade nichts zu üben.' }[mode] || 'Gerade nichts zu üben. Schau später wieder rein!'); return; }
+  const kampf = cur.prog.settings.play !== 'ruhig';
+  const begin = () => {
+    S = { mode, arg, queue, i: 0, start: Date.now(), right: 0, wrong: 0, partial: 0, wrongKeys: [], secs: 0 };
+    if (kampf) G.setup(S, bossFilter(mode, arg));
+    go('practice');
+  };
+  if (kampf && !G.gs().hero) { G.heroPicker(begin); return; }
+  begin();
 }
 function addSeconds(sec) {
   const d = dayStr(); cur.prog.days[d] = (cur.prog.days[d] || 0) + sec; S.secs += sec;
 }
 function finishSession() {
   if (!S) return;
-  cur.prog.sessions.push({ at: S.start, end: Date.now(), mode: S.mode, n: S.right + S.wrong + S.partial, right: S.right, wrong: S.wrong, partial: S.partial, secs: Math.round(S.secs) });
+  G.stopTick();
+  cur.prog.sessions.push({ at: S.start, end: Date.now(), mode: S.mode, n: S.right + S.wrong + S.partial, right: S.right, wrong: S.wrong, partial: S.partial, secs: Math.round(S.secs), game: S.game ? { level: S.game.level, won: S.game.won, ko: S.game.kosHere, pts: S.game.pts } : undefined });
   cur.prog.sessions = cur.prog.sessions.slice(-300);
   saveProg();
   go('summary');
@@ -338,13 +420,15 @@ function go(v, arg) { view = v; viewArg = arg; if (history.state?.v !== v) histo
 window.addEventListener('popstate', () => {
   if (!$('#modal').classList.contains('hidden')) { closeModal(); history.pushState({ v: view }, ''); return; }
   if (view === 'practice') { if (confirm('Übung beenden?')) finishSession(); else history.pushState({ v: view }, ''); return; }
+  if (view === 'topic' && viewArg && String(viewArg).includes('|')) { const pk = cur && cur.packs[String(viewArg).split('|')[0]]; if (pk) { view = 'subject'; viewArg = subjectOf(pk); render(); return; } }
   if (view !== 'home') { view = 'home'; render(); }
 });
 function render() {
+  G.stopTick();
   const app = $('#app'); app.innerHTML = '';
   if (!meta.profiles.length) { add(app, viewWelcome()); return; }
   if (!cur || cur.pid !== meta.active) loadProfile(meta.active);
-  const views = { home: viewHome, practice: viewPractice, summary: viewSummary, profiles: viewProfiles, parent: viewParent, import: viewImport, topic: viewTopic };
+  const views = { home: viewHome, subject: viewSubject, practice: viewPractice, summary: viewSummary, profiles: viewProfiles, parent: viewParent, import: viewImport, topic: viewTopic };
   add(app, (views[view] || viewHome)());
 }
 function modal(content) {
@@ -377,11 +461,11 @@ function md(src) {
   }
   return root;
 }
-function showSheet(tid) {
-  const t = topicObj(tid);
+function showSheet(tid, pk) {
+  const t = topicObj(tid, pk);
   const body = el('div', null, el('h2', null, t ? t.title : tid));
   if (t && t.sheet) add(body, md(t.sheet));
-  const vocab = allEntries().filter(x => x.item.type === 'vocab' && x.item.topics.includes(tid));
+  const vocab = allEntries().filter(x => x.item.type === 'vocab' && (!pk || x.pack === pk) && x.item.topics.includes(tid));
   if (vocab.length) {
     add(body, el('h3', null, 'Wortliste'));
     for (const x of vocab) add(body, el('div', { class: 'list-item' },
@@ -424,11 +508,16 @@ function viewProfiles() {
 function topBack(title) { return el('div', { class: 'topbar' }, el('button', { class: 'btn-ghost', onclick: () => go('home') }, '← Zurück'), el('h1', { class: 'spacer', style: 'font-size:1.2rem' }, title)); }
 
 /* ------------------------------------------------------------------ view: home */
+const SUBJECT_ICON = { Latein: '🏛️', Deutsch: '✏️', Englisch: '💂', Mathe: '➗', Sachkunde: '🌱', Sonstiges: '📚' };
+const iconOf = subj => SUBJECT_ICON[subj] || '📘';
+function whenText(ex) { return !ex.date ? 'Datum noch offen' : ex.left === 0 ? 'heute!' : ex.left === 1 ? 'morgen' : `in ${ex.left} Tagen`; }
+function upcomingExams(packs) { return packs.map(pk => ({ pk, ex: activeExam(pk) })).filter(o => o.ex).sort((a, b) => (a.ex.date ? examTs(a.ex.date) : 9e15) - (b.ex.date ? examTs(b.ex.date) : 9e15)); }
+function focusEntries(pk) { return allEntries().filter(x => x.pack === pk && !x.item.more && inFocus(x)); }
 function viewHome() {
-  const p = profile(), now = Date.now(), all = allEntries(), ts = topicStats();
-  const due = all.filter(x => x.rec && x.rec.seen && x.rec.due <= now).length;
-  const mistakes = all.filter(x => x.rec && x.rec.wrong > 0 && (x.rec.last !== 'right' || x.rec.box < SAFE)).length;
+  const p = profile(), now = Date.now(), base = allEntries().filter(x => !x.item.more);
+  const due = base.filter(x => x.rec && x.rec.seen && x.rec.due <= now).length;
   const today = Math.round((cur.prog.days[dayStr()] || 0) / 60);
+  const st = cur.prog.settings, kampf = st.play !== 'ruhig';
   const box = el('div', null,
     el('div', { class: 'topbar' }, el('button', { class: 'avatar', onclick: () => go('profiles'), 'aria-label': 'Profil wechseln' }, p.emoji),
       el('div', { class: 'spacer hello' }, 'Hallo ' + p.name + '!'),
@@ -439,60 +528,146 @@ function viewHome() {
       el('button', { class: 'btn-pri', onclick: () => withPin(() => go('import')) }, 'Paket importieren')));
     return box;
   }
-  for (const pack of Object.values(cur.packs)) {
-    const ex = activeExam(pack); if (!ex) continue;
-    const focus = all.filter(x => x.pack === pack && inFocus(x));
-    const safe = focus.filter(x => x.rec && x.rec.box >= SAFE).length, seen = focus.filter(x => x.rec && x.rec.seen).length;
-    const when = ex.date ? (ex.left === 0 ? 'heute!' : ex.left === 1 ? 'morgen' : `in ${ex.left} Tagen`) : 'Datum noch offen';
-    add(box, el('div', { class: 'card exam' }, el('div', { class: 'muted small' }, ex.title), el('b', { class: 'big' }, when),
-      ex.date ? el('div', { class: 'small muted' }, fmtDate(ex.date)) : null,
-      el('p', { class: 'small' }, `${safe} von ${focus.length} Aufgaben sicher · ${seen} schon geübt`),
-      el('div', { class: 'bar' }, el('div', { style: `width:${focus.length ? Math.round(100 * (safe + 0.4 * (seen - safe)) / focus.length) : 0}%` }))));
-  }
-  add(box, el('div', { class: 'stats' },
+  const pts = G.pointsOpen();
+  add(box, el('div', { class: 'stats three' },
     el('div', { class: 'stat' }, el('b', null, '🔥 ' + streak()), el('span', { class: 'small muted' }, 'Tage in Folge')),
-    el('div', { class: 'stat' }, el('b', null, `${today} / 15`), el('span', { class: 'small muted' }, 'Minuten heute'))));
-  add(box, el('p'), el('button', { class: 'btn-pri btn-big', onclick: () => startSession('today') }, 'Heute üben', due ? el('span', { class: 'badge' }, due + ' fällig') : null));
-  add(box, el('p'), el('button', { class: 'btn-big', disabled: !mistakes, onclick: () => startSession('mistakes') }, `Fehler üben (${mistakes})`));
-  // topics
-  const focusTopics = new Set(), otherTopics = new Set(), share = {};
-  for (const x of all) for (const t of x.item.topics) { const s = share[t] || (share[t] = { n: 0, f: 0 }); s.n++; if (inFocus(x)) s.f++; }
-  for (const pack of Object.values(cur.packs)) {
-    const ex = activeExam(pack) && pack.exam;
-    for (const t of pack.topics || []) {
-      if (!ts[t.id] || focusTopics.has(t.id)) continue;
-      const inEx = !ex || (ex.topics || []).includes(t.id) || share[t.id].f / share[t.id].n >= 0.5;
-      if (inEx) { focusTopics.add(t.id); otherTopics.delete(t.id); } else otherTopics.add(t.id);
+    el('div', { class: 'stat' }, el('b', null, `${today}/15`), el('span', { class: 'small muted' }, 'Minuten heute')),
+    el('div', { class: 'stat' }, el('b', null, '🪙 ' + pts), el('span', { class: 'small muted' }, 'Punkte'))));
+  add(box, el('p'), el('button', { class: 'btn-pri btn-big today', onclick: () => startSession('today') }, kampf ? '⚔️ Heute dran' : 'Heute dran', due ? el('span', { class: 'badge' }, due + ' fällig') : null));
+  const seg = el('div', { class: 'seg mode' },
+    el('button', { class: kampf ? 'sel' : '', onclick: () => { st.play = 'kampf'; saveProg(); render(); } }, '⚔️ Kampf'),
+    el('button', { class: kampf ? '' : 'sel', onclick: () => { st.play = 'ruhig'; saveProg(); render(); } }, '📝 Ruhig'));
+  const heroBtn = kampf ? el('button', { class: 'btn-ghost btn-sm', onclick: () => G.heroPicker(() => render()) }, G.gs().hero ? 'Held: ' + ((G.heroList().find(h => h.id === G.gs().hero) || {}).name || '?') : 'Held wählen') : null;
+  add(box, el('div', { class: 'row' }, seg, el('span', { class: 'spacer' }), heroBtn));
+  add(box, el('h2', null, 'Fächer'));
+  for (const subj of subjects()) {
+    const packs = packsOf(subj), items = base.filter(x => subjectOf(x.pack) === subj);
+    const next = upcomingExams(packs)[0];
+    const dueN = items.filter(x => x.rec && x.rec.seen && x.rec.due <= now).length;
+    const newN = items.filter(x => !(x.rec && x.rec.seen)).length;
+    const mist = allEntries().filter(x => subjectOf(x.pack) === subj && inMistake(x)).length;
+    const fitList = next ? focusEntries(next.pk) : items;
+    const fit = fitPct(fitList);
+    add(box, el('button', { class: 'card subject', onclick: () => go('subject', subj) },
+      el('div', { class: 'ico' }, iconOf(subj)),
+      el('div', { class: 'spacer' },
+        el('div', { class: 'row' }, el('b', { class: 'spacer' }, subj), next ? el('span', { class: 'pill ' + (next.ex.left != null && next.ex.left <= 3 ? 'bad' : 'part') }, whenText(next.ex)) : el('span', { class: 'pill' }, 'Grundwissen')),
+        el('div', { class: 'row fitrow' }, el('span', { class: 'small muted' }, next ? 'Test-Fit' : 'Sicher'), el('div', { class: 'bar spacer' }, el('div', { style: `width:${fit}%` })), el('b', { class: 'small' }, fit + '%')),
+        el('div', { class: 'small muted' }, [next ? next.ex.title : null, dueN ? dueN + ' fällig' : null, newN ? newN + ' neu' : null, mist ? mist + ' Fehler offen' : null].filter(Boolean).join(' · ') || 'Alles erledigt 👍'))));
+  }
+  if (kampf) add(box, G.trophyCard());
+  return box;
+}
+/** topic rows of a pack. onlyExam: only the sections of the open test; others: only the sections outside it */
+function topicRows(pk, onlyExam, others) {
+  const ts = topicStats(pk), ex = activeExam(pk) && pk.exam;
+  const share = {};
+  if (onlyExam && ex) for (const x of allEntries()) if (x.pack === pk && !x.item.more) for (const t of x.item.topics) { const o = share[t] || (share[t] = { n: 0, f: 0 }); o.n++; if (inFocus(x)) o.f++; }
+  const rows = [];
+  for (const t of pk.topics || []) {
+    const s = ts[t.id]; if (!s) continue;
+    if (onlyExam && ex) { const isEx = (ex.topics || []).includes(t.id) || (share[t.id] && share[t.id].f / share[t.id].n >= 0.5); if (others ? isEx : !isEx) continue; }
+    const pct = Math.round(100 * s.fit / s.n);
+    const pill = !s.seen ? el('span', { class: 'pill' }, 'neu') : s.conf >= 0.8 ? el('span', { class: 'pill good' }, 'sicher') : s.wrong ? el('span', { class: 'pill bad' }, 'üben!') : el('span', { class: 'pill part' }, pct + '%');
+    rows.push(el('div', { class: 'topic', onclick: () => go('topic', pk.id + '|' + t.id) },
+      el('div', { class: 'name' }, t.title, el('div', { class: 'small muted' }, `${s.n} ${s.n === 1 ? 'Aufgabe' : 'Aufgaben'}${s.due ? ' · ' + s.due + ' fällig' : ''}`)),
+      el('div', { class: 'bar' }, el('div', { style: `width:${pct}%` })), pill));
+  }
+  return rows;
+}
+function viewSubject() {
+  const subj = viewArg, packs = packsOf(subj);
+  if (!packs.length) { setTimeout(() => go('home')); return el('div'); }
+  const box = el('div', null, topBack(iconOf(subj) + ' ' + subj));
+  const upcoming = upcomingExams(packs);
+  for (const { pk, ex } of upcoming) {
+    const focus = focusEntries(pk), fit = fitPct(focus);
+    add(box, el('div', { class: 'card exam' }, el('div', { class: 'muted small' }, ex.title + ' · ' + pk.title), el('b', { class: 'big' }, whenText(ex)),
+      ex.date ? el('div', { class: 'small muted' }, fmtDate(ex.date)) : null,
+      el('div', { class: 'row fitrow' }, el('span', { class: 'small' }, 'Test-Fit'), el('div', { class: 'bar spacer' }, el('div', { style: `width:${fit}%` })), el('b', null, fit + '%')),
+      el('p', { class: 'small' }, `${focus.filter(isFit).length} von ${focus.length} Aufgaben sitzen (zuletzt richtig, mindestens 2× geübt).`),
+      el('button', { class: 'btn-big light', onclick: () => startSession('pack', pk.id) }, (cur.prog.settings.play !== 'ruhig' ? '⚔️ ' : '') + 'Für den Test üben')));
+    const rows = topicRows(pk, true);
+    if (rows.length) add(box, el('h3', null, 'Abschnitte für den Test'), el('div', { class: 'card' }, rows));
+    const other = topicRows(pk, true, true); // the rest of the pack stays reachable
+    if (other.length) {
+      const label = 'Weitere Abschnitte' + (upcoming.length > 1 ? ' – ' + pk.title : '');
+      const c = el('div', { class: 'card hidden' }, other);
+      add(box, el('button', { class: 'btn-ghost', onclick: e => { c.classList.toggle('hidden'); e.currentTarget.textContent = (c.classList.contains('hidden') ? '▸ ' : '▾ ') + label; } }, '▸ ' + label), c);
     }
   }
-  const topicRow = tid => { const s = ts[tid]; const pct = Math.round(100 * s.conf);
-    const pill = !s.seen ? el('span', { class: 'pill' }, 'neu') : s.conf >= 0.8 ? el('span', { class: 'pill good' }, 'sicher') : s.wrong ? el('span', { class: 'pill bad' }, 'üben!') : el('span', { class: 'pill part' }, pct + '%');
-    return el('div', { class: 'topic', onclick: () => go('topic', tid) }, el('div', { class: 'name' }, topicTitle(tid), el('div', { class: 'small muted' }, `${s.n} Aufgaben${s.due ? ' · ' + s.due + ' fällig' : ''}`)), el('div', { class: 'bar' }, el('div', { style: `width:${pct}%` })), pill); };
-  add(box, el('h2', null, 'Themen'), el('div', { class: 'card' }, [...focusTopics].map(topicRow)));
-  if (otherTopics.size) {
-    const more = el('div', { class: 'card hidden' }, [...otherTopics].map(topicRow));
-    add(box, el('button', { class: 'btn-ghost', onclick: e => { more.classList.toggle('hidden'); e.currentTarget.textContent = more.classList.contains('hidden') ? 'Weitere Themen zeigen' : 'Weitere Themen ausblenden'; } }, 'Weitere Themen zeigen'), more);
+  const basics = packs.filter(pk => !pk.exam);
+  if (basics.length) add(box, el('h2', null, 'Grundwissen'));
+  for (const pk of basics) {
+    const items = allEntries().filter(x => x.pack === pk && !x.item.more), fit = fitPct(items);
+    add(box, el('div', { class: 'card' }, el('b', null, pk.title),
+      el('div', { class: 'row fitrow' }, el('span', { class: 'small muted' }, 'Sicher'), el('div', { class: 'bar spacer' }, el('div', { style: `width:${fit}%` })), el('b', { class: 'small' }, fit + '%')),
+      el('button', { class: 'btn-pri', onclick: () => startSession('pack', pk.id) }, (cur.prog.settings.play !== 'ruhig' ? '⚔️ ' : '') + 'Üben'),
+      el('div', { class: 'topics' }, topicRows(pk, false))));
+  }
+  // mistakes
+  const mist = allEntries().filter(x => subjectOf(x.pack) === subj && inMistake(x)).length;
+  const types = fehlerStats(subj);
+  const fc = el('div', { class: 'card fehler' }, el('h3', null, '🎯 Meine Fehler besiegen'),
+    el('p', { class: 'small' }, mist === 1 ? '1 Aufgabe hast du zuletzt falsch gemacht. Wenn du sie zweimal hintereinander schaffst, ist sie besiegt.'
+      : mist ? `${mist} Aufgaben hast du zuletzt falsch gemacht. Wenn du sie zweimal hintereinander schaffst, sind sie besiegt.`
+      : types.length ? 'Gerade keine offenen Fehler. Trainiere trotzdem deine Fehler-Typen.' : 'Gerade keine offenen Fehler – super!'));
+  if (types.length) add(fc, el('div', { class: 'small muted' }, 'Deine Fehler-Typen (tippen für die Regel):'),
+    el('div', { class: 'row wrap types' }, types.slice(0, 6).map(t => el('button', { class: 'btn-sm ftype', onclick: () => showFehler(subj, t) }, t.f.title || t.id, t.open ? el('span', { class: 'badge' }, t.open) : null, t.tests ? el('span', { class: 'badge test' }, t.tests + '× Test') : null))));
+  add(fc, el('button', { class: 'btn-pri btn-big', disabled: !mist && !types.length, onclick: () => startSession('mistakes', subj) }, 'Fehler besiegen' + (mist ? ` (${mist})` : '')));
+  add(box, fc);
+  // more
+  const more = allEntries().filter(x => subjectOf(x.pack) === subj && x.item.more);
+  const doneM = more.filter(x => x.rec && x.rec.right > 0).length;
+  add(box, el('div', { class: 'card more' }, el('h3', null, '🚀 Gib mir mehr'),
+    more.length ? el('p', { class: 'small' }, `Extra-Aufgaben zum Weiterdenken: ${doneM} von ${more.length} geschafft. Im Kampf-Modus sind sie die Bosse.`) : el('p', { class: 'small muted' }, 'Für dieses Fach gibt es noch keine Extra-Aufgaben.'),
+    more.length ? el('button', { class: 'btn-big', onclick: () => startSession('more', subj) }, 'Gib mir mehr') : null));
+  const past = packs.filter(pk => pk.exam && !activeExam(pk));
+  if (past.length) {
+    const list = el('div', { class: 'card hidden' }, past.map(pk => el('div', { class: 'list-item' },
+      el('div', { class: 'spacer' }, el('b', null, pk.exam.title || pk.title), el('div', { class: 'small muted' }, `${fmtDate(examDateOf(pk))} · ${pk.title} · Test-Fit ${fitPct(focusEntries(pk))}%`)),
+      el('button', { class: 'btn-sm', onclick: () => startSession('pack', pk.id) }, 'Üben'))));
+    add(box, el('button', { class: 'btn-ghost', onclick: e => { list.classList.toggle('hidden'); e.currentTarget.textContent = (list.classList.contains('hidden') ? '▸ ' : '▾ ') + `Frühere Tests (${past.length})`; } }, `▸ Frühere Tests (${past.length})`), list);
   }
   return box;
 }
+function showFehler(subj, t) {
+  const f = t.f || {};
+  const body = el('div', null, el('h2', null, f.title || t.id));
+  if (f.rule) add(body, md(f.rule));
+  if (f.examples && f.examples.length) add(body, el('p', { class: 'small muted' }, t.tests ? 'Beispiele aus deinen Tests:' : 'Beispiele:'),
+    el('div', { class: 'ex' }, f.examples.slice(0, 3).map(x => typeof x === 'string' ? el('div', null, '• ' + x) : el('div', null, el('s', { class: 'muted' }, x.wrong), ' → ', el('b', null, x.right)))));
+  add(body, el('p', { class: 'small muted' }, [t.open ? `${t.open}× gerade offen` : null, t.tests ? `${t.tests}× in echten Tests` : null].filter(Boolean).join(' · ')));
+  add(body, el('button', { class: 'btn-pri btn-big', onclick: () => { closeModal(); startSession('fehlerart', subj + '|' + t.id); } }, 'Genau das trainieren'));
+  modal(body);
+}
 function viewTopic() {
-  const tid = viewArg, ts = topicStats()[tid] || { n: 0, conf: 0, safe: 0, seen: 0 };
-  const t = topicObj(tid);
-  return el('div', null, topBack(topicTitle(tid)),
-    el('div', { class: 'card' }, el('p', null, `${ts.n} Aufgaben · ${ts.seen} geübt · ${ts.safe} sicher`), el('div', { class: 'bar' }, el('div', { style: `width:${Math.round(100 * ts.conf)}%` }))),
-    el('button', { class: 'btn-pri btn-big', onclick: () => startSession('topic', tid) }, 'Dieses Thema üben'), el('p'),
-    el('button', { class: 'btn-big', onclick: () => showSheet(tid) }, (t && t.sheet) ? 'Merkblatt ansehen' : 'Wortliste ansehen'));
+  const arg = String(viewArg), [pid, tid] = arg.includes('|') ? arg.split('|') : [null, arg];
+  const pk = pid ? cur.packs[pid] : null;
+  const ts = topicStats(pk)[tid] || { n: 0, conf: 0, safe: 0, seen: 0, fit: 0 };
+  const t = topicObj(tid, pk);
+  const bar = el('div', { class: 'topbar' }, el('button', { class: 'btn-ghost', onclick: () => pk ? go('subject', subjectOf(pk)) : go('home') }, '← Zurück'), el('h1', { class: 'spacer', style: 'font-size:1.2rem' }, t ? t.title : tid));
+  return el('div', null, bar,
+    el('div', { class: 'card' }, el('p', null, `${ts.n} ${ts.n === 1 ? 'Aufgabe' : 'Aufgaben'} · ${ts.seen} geübt · ${ts.fit} sitzen · ${ts.safe} ganz sicher`), el('div', { class: 'bar' }, el('div', { style: `width:${ts.n ? Math.round(100 * ts.fit / ts.n) : 0}%` }))),
+    el('button', { class: 'btn-pri btn-big', onclick: () => startSession('topic', arg) }, (cur.prog.settings.play !== 'ruhig' ? '⚔️ ' : '') + 'Dieses Thema üben'), el('p'),
+    el('button', { class: 'btn-big', onclick: () => showSheet(tid, pk) }, (t && t.sheet) ? 'Merkblatt ansehen' : 'Wortliste ansehen'));
 }
 
 /* ------------------------------------------------------------------ view: practice */
 function viewPractice() {
-  if (!S || S.i >= S.queue.length) { setTimeout(finishSession); return el('div'); }
+  window.scrollTo(0, 0); // every new question starts at the top (Weiter, Später and restart only re-render)
+  if (S && S.game && S.i >= S.queue.length && G.canBoss(S)) G.toBoss(S);
+  if (!S || S.i >= S.queue.length) { if (S && S.game && S.game.phase === 'boss' && !S.game.won) S.game.fled = true; setTimeout(finishSession); return el('div'); }
   const q = S.queue[S.i], entry = entryByKey(q.key);
-  if (!entry) { S.i++; return viewPractice(); }
+  if (!entry) { S.queue.splice(S.i, 1); return viewPractice(); }
   const total = S.queue.length;
-  const wrap = el('div', null,
-    el('div', { class: 'pbar' }, el('button', { class: 'btn-ghost', onclick: () => { if (confirm('Übung beenden?')) finishSession(); }, 'aria-label': 'Beenden' }, '✕'),
+  const quit = el('button', { class: 'btn-ghost', onclick: () => { if (confirm('Übung beenden?')) finishSession(); }, 'aria-label': 'Beenden' }, '✕');
+  const wrap = el('div', null, S.game
+    ? el('div', { class: 'pbar game' }, quit, el('b', { class: 'spacer' }, `Level ${S.game.level} · ${S.game.stage.name}`),
+      el('button', { class: 'btn-ghost', 'aria-label': 'Ton an oder aus', onclick: e => { const m = !G.muted(); localStorage.setItem('lz.mute', m ? '1' : '0'); e.currentTarget.textContent = m ? '🔇' : '🔊'; } }, G.muted() ? '🔇' : '🔊'))
+    : el('div', { class: 'pbar' }, quit,
       el('div', { class: 'bar' }, el('div', { style: `width:${Math.round(100 * S.i / total)}%` })), el('span', { class: 'small muted' }, `${S.i + 1}/${total}`)));
+  if (S.game) add(wrap, G.stage(S, entry, q));
   const card = el('div', { class: 'card pop' });
   const footer = el('div', { class: 'footer' }, el('div', { class: 'inner' }));
   const fbBox = el('div');
@@ -507,9 +682,14 @@ function viewPractice() {
   };
   const r = RENDER[entry.item.type];
   r(ctx);
-  setTimeout(() => { const f = card.querySelector('input,textarea'); if (f) f.focus(); }, 60);
+  if (S.game) G.onQuestion(S, ctx);
+  setTimeout(() => { const f = card.querySelector('input,textarea'); if (f) focusField(f); }, 60);
   return wrap;
 }
+/** focus a field and keep it clear of the fixed footer (html scroll-padding-bottom) */
+function focusField(f) { f.focus({ preventScroll: true }); f.scrollIntoView({ block: 'nearest' }); }
+// the soft keyboard shrinks the page (interactive-widget=resizes-content): bring the field back above the footer
+window.addEventListener('resize', () => { const a = document.activeElement; if (a && a.matches('#app input, #app textarea')) a.scrollIntoView({ block: 'nearest' }); });
 function setFooter(ctx, buttons) { ctx.footer.innerHTML = ''; add(ctx.footer, ...buttons); }
 function primaryBtn(label, fn, disabled) { return el('button', { class: 'btn-pri btn-big', onclick: fn, disabled }, label); }
 function hintBtn(ctx) {
@@ -517,9 +697,9 @@ function hintBtn(ctx) {
   return el('button', { onclick: e => { ctx.hinted = true; e.currentTarget.disabled = true; add(ctx.card, el('div', { class: 'hint' }, '💡 ', h)); } }, '💡 Tipp');
 }
 function kindLabel(item, pack) {
-  const k = { vocab: 'Wortschatz', typed: 'Aufgabe', choice: 'Auswahl', kasus: 'Kasus und Numerus', cloze: 'Lückentext', fix: 'Fehlerjagd', sentence: item.latin ? 'Übersetzen' : 'Schreiben', dictation: 'Diktat' }[item.type];
-  const ch = item.chapter && item.chapter.length ? ' · Lektion ' + item.chapter.join(', ') : '';
-  return `${pack.subject || ''} · ${k}${ch}`.replace(/^ · /, '');
+  const k = item.kind || { vocab: 'Wortschatz', typed: 'Aufgabe', choice: Array.isArray(item.answer) ? 'Mehrfachauswahl' : 'Auswahl', kasus: 'Kasus und Numerus', cloze: 'Lückentext', fix: 'Fehlerjagd', sentence: item.latin ? 'Übersetzen' : 'Schreiben', dictation: 'Diktat' }[item.type];
+  const ch = item.chapter && item.chapter.length ? 'Lektion ' + item.chapter.join(', ') : null;
+  return [item.more ? '🚀 Extra' : null, pack.subject, k, ch].filter(Boolean).join(' · ');
 }
 function textInput(ctx, placeholder, onEnter, multiline) {
   const attrs = { placeholder, autocomplete: 'off', autocorrect: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': placeholder };
@@ -537,13 +717,16 @@ function onDone(ctx, result, info) {
     S.queue.splice(Math.min(S.i + (info.known ? 1 : 3), S.queue.length), 0, follow);
     S.i++; render(); return;
   }
-  applyResult(entry, result, info.answer);
+  applyResult(entry, result, info.answer, info.fehler);
   if (result === 'right') S.right++; else if (result === 'partial') S.partial++; else { S.wrong++; if (!S.wrongKeys.includes(entry.key)) S.wrongKeys.push(entry.key); }
-  if (result === 'wrong' && (q.rep || 0) < 2) S.queue.splice(Math.min(S.i + 3, S.queue.length), 0, { key: entry.key, rep: (q.rep || 0) + 1 });
+  // asked again later: wrong answers up to twice; in the boss fight every miss, so the fight ends in a win or a K.O.
+  const inBoss = S.game && S.game.phase === 'boss';
+  if (result !== 'right' && (inBoss || (result === 'wrong' && (q.rep || 0) < 2))) S.queue.splice(Math.min(S.i + 3, S.queue.length), 0, Object.assign({ key: entry.key, rep: (q.rep || 0) + 1 }, q.boss ? { boss: true } : {}));
   saveProg();
-  showFeedback(ctx, result, info);
+  const gr = S.game ? G.onAnswer(S, ctx, result, info) : null;
+  showFeedback(ctx, result, info, gr);
 }
-function showFeedback(ctx, result, info) {
+function showFeedback(ctx, result, info, gr) {
   const { item, pack } = ctx.entry;
   ctx.card.querySelectorAll('input,textarea,button').forEach(b => { if (!b.classList.contains('keep')) b.disabled = true; });
   const title = { right: ['✓ Richtig!', 'Super!', 'Genau!', 'Stark!'][Math.floor(Math.random() * 4)], partial: '≈ Fast!', wrong: '✗ Noch nicht.' }[result];
@@ -561,18 +744,19 @@ function showFeedback(ctx, result, info) {
   if (info.others && info.others.length) add(fb, el('details', { class: 'line small' }, el('summary', null, 'Weitere richtige Lösungen'), info.others.map(o => el('div', null, '• ' + o))));
   if (item.note) add(fb, el('div', { class: 'line small muted' }, item.note));
   const tools = el('div', { class: 'row wrap' });
-  const sheetTopic = item.topics.find(t => { const o = topicObj(t); return o && o.sheet; });
-  if (sheetTopic) add(tools, el('button', { class: 'btn-sm keep', onclick: () => showSheet(sheetTopic) }, '📖 Regel'));
+  const sheetTopic = item.topics.find(t => { const o = topicObj(t, pack); return o && o.sheet; });
+  if (sheetTopic) add(tools, el('button', { class: 'btn-sm keep', onclick: () => showSheet(sheetTopic, pack) }, '📖 Regel'));
   const sLang = item.type === 'sentence' || item.type === 'fix' ? (item.answer_lang || (pack.lang === 'la' ? 'de' : pack.lang)) : ctx.lang;
   if (info.speak && sLang !== 'la') add(tools, el('button', { class: 'btn-sm keep', onclick: () => speak(info.speak, sLang) }, '🔊'));
   add(tools, el('button', { class: 'btn-sm keep', onclick: () => flagItem(ctx.entry) }, '⚑ Stimmt etwas nicht?'));
   if (item.page) add(tools, el('span', { class: 'small muted' }, 'Buch S. ' + item.page));
   add(fb, tools);
   ctx.fb.innerHTML = ''; add(ctx.fb, fb);
-  const next = primaryBtn('Weiter', () => { S.i++; render(); });
+  if (gr && gr.heroKo) { setFooter(ctx, G.koActions(S)); setTimeout(() => fb.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 900); return; }
+  const next = gr && gr.bossWon ? primaryBtn('🏆 Beute ansehen', () => finishSession()) : primaryBtn('Weiter', () => { S.i++; render(); });
   setFooter(ctx, [next]);
-  next.focus();
-  setTimeout(() => fb.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 50);
+  next.focus({ preventScroll: true });
+  setTimeout(() => fb.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), gr ? 700 : 50);
 }
 function flagItem(entry) {
   const note = prompt('Was stimmt nicht? (optional)') ;
@@ -594,6 +778,7 @@ RENDER.vocab = ctx => {
   }
   const head = [el('div', { class: 'kind' }, kindLabel(item, pack) + (item.tag ? ' · ' + item.tag : '')), el('div', { class: 'term' }, item.term), item.gram ? el('div', { class: 'gram' }, item.gram) : null];
   if (mode === 'study') {
+    ctx.study = true;
     add(ctx.card, el('div', { class: 'kind' }, '✨ Neues Wort'), ...head.slice(1), el('ul', { class: 'meanings' }, item.meanings.map(m => el('li', null, m))),
       item.example ? el('div', { class: 'ex' }, el('span', { class: 'la' }, item.example.la), ' = ', item.example.de) : null,
       item.hook ? el('p', { class: 'small muted' }, 'Merkhilfe (Buch): ', item.hook) : null,
@@ -627,35 +812,56 @@ RENDER.vocab = ctx => {
     let msg = null;
     if (m.wrongParts.length) msg = `„${m.wrongParts.join('“, „')}“ gehört nicht dazu.`;
     else if (m.result === 'partial') msg = `${m.matched.size} von ${item.meanings.length} Bedeutungen.`;
-    ctx.done(m.result, { answer: inp.value, correct, showCorrect: true, notes: m.notes, articles: m.articles, msg });
+    ctx.done(m.result, { answer: inp.value, correct, showCorrect: true, notes: m.notes, articles: m.articles, msg, parts: all ? { hit: m.matched.size, total: item.meanings.length } : null });
   }
   setFooter(ctx, [primaryBtn('Prüfen', check)]);
 };
 RENDER.typed = ctx => {
   const { item, pack } = ctx.entry;
   const inp = textInput(ctx, ctx.lang === 'la' ? 'Antwort auf Latein' : 'Antwort', () => check());
-  add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), el('div', { class: 'prompt' }, item.prompt), item.context ? el('div', { class: 'context' }, item.context) : null, inp);
+  add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), el('div', { class: 'prompt' }, item.prompt), item.context ? el('div', { class: 'context' }, item.mark ? highlight(item.context, item.mark) : item.context) : null, inp);
   function check() {
     if (!inp.value.trim()) { toast('Schreib eine Antwort – raten ist erlaubt!'); return; }
     const m = bestMatch(inp.value, item.answers, { lang: ctx.lang, strict: ctx.strict, eq: ctx.eq });
     const best = m.answer || item.answers[0];
     const diff = !m.ok && /\s/.test(best.trim()) && /\s/.test(inp.value.trim()) ? [inp.value, best] : null;
-    ctx.done(m.ok ? 'right' : 'wrong', { answer: inp.value, correct: best, diff, notes: m.notes, msg: m.near ? 'Fast – achte auf die Schreibung.' : null, speak: best });
+    const notes = m.ok ? m.notes : m.notes.map(n => 'strict_' + n);
+    ctx.done(m.ok ? 'right' : 'wrong', { answer: inp.value, correct: best, diff, notes, msg: m.near ? 'Fast – achte auf die Schreibung.' : null, speak: best });
   }
   setFooter(ctx, [hintBtn(ctx), primaryBtn('Prüfen', check)].filter(Boolean));
 };
 RENDER.choice = ctx => {
-  const { item, pack } = ctx.entry;
-  add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), el('div', { class: 'prompt' }, item.prompt), item.context ? el('div', { class: 'context' }, item.context) : null);
+  const { item, pack } = ctx.entry, multi = Array.isArray(item.answer);
+  add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), el('div', { class: 'prompt' }, item.prompt),
+    item.context ? el('div', { class: 'context' }, item.mark ? highlight(item.context, item.mark) : item.context) : null);
   const order = item.keepOrder || item.grid || item.options.length <= 2 ? item.options.map((o, i) => i) : shuffle(item.options.map((o, i) => i));
   const box = el('div', { class: 'options' + (item.grid ? ' grid' : '') });
+  if (!multi) {
+    for (const i of order) add(box, el('button', { 'data-i': i, onclick: e => {
+      const ok = i === item.answer; e.currentTarget.classList.add(ok ? 'right' : 'wrong');
+      if (!ok) box.querySelector(`[data-i="${item.answer}"]`).classList.add('right');
+      ctx.done(ok ? 'right' : 'wrong', { answer: item.options[i], correct: item.options[item.answer] });
+    } }, item.options[i]));
+    add(ctx.card, box);
+    setFooter(ctx, [hintBtn(ctx) || el('span', { class: 'spacer' })]);
+    return;
+  }
+  const sel = new Set();
+  const btn = primaryBtn('Prüfen', () => {
+    const R = new Set(item.answer); let hit = 0, bad = 0;
+    box.querySelectorAll('button').forEach(b => { const i = +b.dataset.i; if (sel.has(i) && R.has(i)) { hit++; b.classList.add('right'); } else if (sel.has(i)) { bad++; b.classList.add('wrong'); } else if (R.has(i)) b.classList.add('missed'); });
+    const miss = R.size - hit;
+    const result = !bad && !miss ? 'right' : (hit && bad + miss <= Math.max(1, Math.floor(R.size / 2)) ? 'partial' : 'wrong');
+    ctx.done(result, { answer: [...sel].map(i => item.options[i]).join(' · '), correct: item.answer.map(i => item.options[i]).join(' · '),
+      parts: { hit: Math.max(0, hit - bad), total: R.size },
+      msg: result === 'right' ? null : `${hit} von ${R.size} richtigen gefunden` + (bad ? `, ${bad} falsch angetippt.` : '.') });
+  }, true);
   for (const i of order) add(box, el('button', { 'data-i': i, onclick: e => {
-    const ok = i === item.answer; e.currentTarget.classList.add(ok ? 'right' : 'wrong');
-    if (!ok) box.querySelector(`[data-i="${item.answer}"]`).classList.add('right');
-    ctx.done(ok ? 'right' : 'wrong', { answer: item.options[i], correct: item.options[item.answer] });
+    if (sel.has(i)) sel.delete(i); else sel.add(i);
+    e.currentTarget.classList.toggle('sel', sel.has(i)); btn.disabled = !sel.size;
   } }, item.options[i]));
-  add(ctx.card, box);
-  setFooter(ctx, [hintBtn(ctx) || el('span', { class: 'spacer' })]);
+  add(ctx.card, el('p', { class: 'small muted' }, 'Tippe alle passenden Antworten an.'), box);
+  setFooter(ctx, [hintBtn(ctx), btn].filter(Boolean));
 };
 function highlight(sentence, word) {
   const target = fold(clean(word)); let done = false;
@@ -672,6 +878,8 @@ RENDER.kasus = ctx => {
     el('div', { class: 'context' }, highlight(item.sentence, item.word)), el('div', { class: 'small muted' }, 'Kasus'), seg(KASUS, v => { k = v; }), el('div', { class: 'small muted' }, 'Numerus'), seg(['Singular', 'Plural'], v => { n = v; }));
   setFooter(ctx, [hintBtn(ctx), btn].filter(Boolean));
 };
+/** the text to show in the solution: the first answer (for ending gaps the stem is already in the text) */
+function fullGap(before, answers) { return answers[0]; }
 RENDER.cloze = ctx => {
   const { item, pack } = ctx.entry;
   const parts = item.text.split('___'), inputs = [];
@@ -680,17 +888,24 @@ RENDER.cloze = ctx => {
     add(line, p);
     if (i < parts.length - 1) {
       const w = Math.max(...item.answers[i].map(a => a.length)) + 2;
-      const inp = textInput(ctx, '…', () => { if (i < inputs.length - 1) inputs[i + 1].focus(); else check(); });
+      const inp = textInput(ctx, '…', () => { if (i < inputs.length - 1) focusField(inputs[i + 1]); else check(); });
       inp.style.width = `${Math.max(3, w)}ch`; inp.setAttribute('aria-label', 'Lücke ' + (i + 1)); inputs.push(inp); add(line, inp);
     }
   });
   add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), el('div', { class: 'prompt' }, item.prompt || 'Ergänze die Lücken.'), item.context ? el('div', { class: 'context' }, item.context) : null, line);
   function check() {
     if (inputs.some(i => !i.value.trim())) { toast('Fülle alle Lücken aus.'); return; }
-    let allOk = true; const notes = new Set();
-    inputs.forEach((inp, i) => { const m = bestMatch(inp.value, item.answers[i], { lang: ctx.lang, strict: ctx.strict, eq: ctx.eq }); inp.classList.add(m.ok ? 'ok' : 'no'); if (!m.ok) allOk = false; m.notes.forEach(n => notes.add(n)); });
+    let ok = 0; const notes = new Set(), fe = new Set();
+    inputs.forEach((inp, i) => {
+      const m = bestMatch(inp.value, item.answers[i], { lang: ctx.lang, strict: ctx.strict, eq: ctx.eq });
+      inp.classList.add(m.ok ? 'ok' : 'no');
+      if (m.ok) { ok++; m.notes.forEach(n => notes.add(n)); }
+      else { m.notes.forEach(n => notes.add('strict_' + n)); ((item.gap_fehler || [])[i] || []).forEach(t => fe.add(t)); }
+    });
     const filled = parts.map((p, i) => p + (i < parts.length - 1 ? item.answers[i][0] : '')).join('');
-    ctx.done(allOk ? 'right' : 'wrong', { answer: inputs.map(i => i.value).join(' | '), correct: filled, showCorrect: true, notes: [...notes], speak: filled });
+    const showFilled = parts.map((p, i) => p + (i < parts.length - 1 ? fullGap(p, item.answers[i]) : '')).join('').replace(/\n/g, ' ');
+    ctx.done(ok === inputs.length ? 'right' : 'wrong', { answer: inputs.map(i => i.value).join(' | '), correct: showFilled, showCorrect: true, notes: [...notes], speak: filled.replace(/\n/g, ' '),
+      parts: { hit: ok, total: inputs.length }, fehler: fe.size ? [...fe] : null, msg: ok && ok < inputs.length ? `${ok} von ${inputs.length} Lücken richtig.` : null });
   }
   setFooter(ctx, [hintBtn(ctx), primaryBtn('Prüfen', check)].filter(Boolean));
 };
@@ -698,23 +913,23 @@ RENDER.fix = ctx => {
   const { item, pack } = ctx.entry;
   const ta = textInput(ctx, 'Verbesserter Satz', () => check(), true); ta.value = item.wrong;
   add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), item.latin ? el('div', { class: 'latin' }, item.latin) : null,
-    el('p', { class: 'muted' }, 'Diese Übersetzung hat genau einen Fehler. Verbessere ihn direkt im Satz:'), ta);
+    el('p', { class: 'muted' }, item.latin ? 'Diese Übersetzung hat genau einen Fehler. Verbessere ihn direkt im Satz:' : (item.prompt || 'Dieser Satz hat genau einen Fehler. Verbessere ihn direkt im Satz:')), ta);
   function check() {
     if (clean(ta.value) === clean(item.wrong)) { toast('Du hast noch nichts verändert. Finde den Fehler!'); return; }
     const m = bestMatch(ta.value, item.fixed, { lang: 'de', strict: ctx.strict, eq: ctx.eq });
     if (m.ok) ctx.done('right', { answer: ta.value, notes: m.notes, correct: m.answer, showCorrect: true, speak: m.answer });
-    else ctx.done('wrong', { answer: ta.value, diff: [ta.value, m.answer], msg: 'Vergleiche Wort für Wort. Hast du beim Verbessern etwas Neues falsch gemacht?' });
+    else ctx.done('wrong', { answer: ta.value, diff: [ta.value, m.answer], notes: m.notes.map(n => 'strict_' + n), msg: 'Vergleiche Wort für Wort. Hast du beim Verbessern etwas Neues falsch gemacht?' });
   }
-  setFooter(ctx, [el('button', { onclick: () => { ta.value = item.wrong; ta.focus(); } }, '↺'), primaryBtn('Prüfen', check)]);
+  setFooter(ctx, [hintBtn(ctx), el('button', { onclick: () => { ta.value = item.wrong; ta.focus(); } }, '↺'), primaryBtn('Prüfen', check)]);
 };
-function sentenceTokens(s) { return s.replace(/[„“”"‚‘’«»]/g, '').split(/\s+/).map(w => w.replace(/^[.,!?;:]+|[.,!?;:]+$/g, '')).filter(Boolean); }
+function sentenceTokens(s) { return s.replace(/[„“”"‚«»]/g, '').split(/\s+/).map(w => w.replace(/^[.,!?;:]+|[.,!?;:]+$/g, '')).filter(Boolean); }
 RENDER.sentence = ctx => {
   const { item, pack } = ctx.entry, rec = ctx.entry.rec;
-  const tilesOk = item.tiles !== false && item.latin;
+  const tilesOk = item.tiles !== false && (item.latin || item.tiles === true);
   const mode = ctx.q.mode || (tilesOk && (!rec || rec.box < 2) ? 'tiles' : 'typed');
-  add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), item.latin ? el('div', { class: 'latin' }, item.latin) : el('div', { class: 'prompt' }, item.prompt));
+  add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), item.latin ? el('div', { class: 'latin' }, item.latin) : el('div', { class: 'prompt' }, item.prompt), item.context ? el('div', { class: 'context' }, item.context) : null);
   const finishCheck = given => {
-    const m = bestMatch(given, item.answers, { lang: 'de', strict: false, eq: ctx.eq });
+    const m = bestMatch(given, item.answers, { lang: 'de', strict: pack.lang === 'de' && ctx.strict, eq: ctx.eq });
     const others = item.answers.filter(a => a !== m.answer).slice(0, 4);
     if (m.ok) { ctx.done('right', { answer: given, notes: m.notes, correct: m.answer, showCorrect: mode === 'typed', others, speak: m.answer }); return null; }
     return m;
@@ -728,7 +943,7 @@ RENDER.sentence = ctx => {
       t.onclick = () => { if (t.classList.contains('used')) return; t.classList.add('used'); const c = el('button', { class: 'tile' }, w); c.onclick = () => { c.remove(); t.classList.remove('used'); chosen.splice(chosen.indexOf(c), 1); }; chosen.push(c); add(lineBox, c); };
       add(bank, t);
     });
-    add(ctx.card, el('p', { class: 'muted small' }, 'Tippe die Wörter in der richtigen Reihenfolge an. Achtung: Es sind falsche Wörter dabei.'), lineBox, bank);
+    add(ctx.card, el('p', { class: 'muted small' }, 'Tippe die Wörter in der richtigen Reihenfolge an.' + ((item.extra || []).length ? ' Achtung: Es sind falsche Wörter dabei.' : '')), lineBox, bank);
     setFooter(ctx, [hintBtn(ctx), primaryBtn('Prüfen', () => {
       const given = [...lineBox.children].map(c => c.textContent).join(' ');
       if (!given) { toast('Tippe zuerst Wörter an.'); return; }
@@ -793,22 +1008,25 @@ function speak(text, lang, force, rate) {
 function viewSummary() {
   if (!S) return viewHome();
   const n = S.right + S.wrong + S.partial, today = Math.round((cur.prog.days[dayStr()] || 0) / 60);
-  const box = el('div', null, el('div', { class: 'big-emoji' }, S.wrong === 0 && n ? '🏆' : '💪'), el('h1', { class: 'center' }, n ? 'Geschafft!' : 'Beendet'),
+  const won = S.game && S.game.won, fled = S.game && S.game.fled;
+  const box = el('div', null, el('div', { class: 'big-emoji' }, won ? '🏆' : S.wrong === 0 && n ? '🌟' : '💪'), el('h1', { class: 'center' }, won ? 'Level geschafft!' : fled ? 'Knapp vorbei!' : n ? 'Geschafft!' : 'Beendet'),
+    S.game ? G.summaryBlock(S) : null,
     el('div', { class: 'stats' }, el('div', { class: 'stat' }, el('b', null, S.right), el('span', { class: 'small muted' }, 'richtig')), el('div', { class: 'stat' }, el('b', null, S.wrong + S.partial), el('span', { class: 'small muted' }, 'noch üben'))),
-    el('p', { class: 'center' }, `🔥 ${streak()} Tage in Folge · ${today} Minuten heute`));
+    el('p', { class: 'center' }, `🔥 ${streak()} ${streak() === 1 ? 'Tag' : 'Tage'} in Folge · ${today} ${today === 1 ? 'Minute' : 'Minuten'} heute`));
   if (S.wrongKeys.length) {
     const c = el('div', { class: 'card' }, el('h3', null, 'Diese kommen bald wieder:'));
-    for (const k of S.wrongKeys) { const e = entryByKey(k); if (e) add(c, el('div', { class: 'list-item' }, el('div', { class: 'spacer' }, itemLabel(e.item), el('div', { class: 'small muted' }, correctLabel(e.item))))); }
+    for (const k of S.wrongKeys) { const e = entryByKey(k); if (e) add(c, el('div', { class: 'list-item' }, el('div', { class: 'spacer pre' }, itemLabel(e.item), el('div', { class: 'small muted' }, correctLabel(e.item))))); }
     add(box, c);
   }
-  add(box, el('button', { class: 'btn-pri btn-big', onclick: () => startSession(S.mode, S.arg) }, 'Noch eine Runde'), el('p'), el('button', { class: 'btn-big', onclick: () => { S = null; go('home'); } }, 'Fertig'));
+  const back = () => { const m = S.mode, a = S.arg; S = null; if (m !== 'today') { const pk = m === 'pack' ? cur.packs[a] : null; const subj = pk ? subjectOf(pk) : String(a || '').split('|')[0]; const tp = m === 'topic' && String(a).includes('|') ? cur.packs[String(a).split('|')[0]] : null; const s2 = tp ? subjectOf(tp) : subj; if (s2 && packsOf(s2).length) { go('subject', s2); return; } } go('home'); };
+  add(box, el('button', { class: 'btn-pri btn-big', onclick: () => startSession(S.mode, S.arg) }, S.game ? (won ? '⚔️ Nächstes Level' : '⚔️ Nochmal kämpfen') : 'Noch eine Runde'), el('p'), el('button', { class: 'btn-big', onclick: back }, 'Fertig'));
   return box;
 }
 function itemLabel(it) {
   return ({ vocab: it.term, typed: it.prompt + (it.context ? ' – ' + it.context : ''), choice: it.prompt + (it.context ? ' – ' + it.context : ''), kasus: `${it.word} (${it.sentence})`, cloze: it.text, fix: (it.latin ? it.latin + ' → ' : '') + it.wrong, sentence: it.latin || it.prompt, dictation: 'Diktat: ' + it.say })[it.type] || it.id;
 }
 function correctLabel(it) {
-  return ({ vocab: (it.meanings || []).join(', '), typed: (it.answers || [])[0], choice: (it.options || [])[it.answer], kasus: `${it.kasus} ${it.numerus}`, cloze: (it.answers || []).map(a => a[0]).join(' | '), fix: (it.fixed || [])[0], sentence: (it.answers || [])[0], dictation: (it.answers || [])[0] })[it.type] || '';
+  return ({ vocab: (it.meanings || []).join(', '), typed: (it.answers || [])[0], choice: Array.isArray(it.answer) ? it.answer.map(i => (it.options || [])[i]).join(' · ') : (it.options || [])[it.answer], kasus: `${it.kasus} ${it.numerus}`, cloze: (it.answers || []).map(a => a[0]).join(' | '), fix: (it.fixed || [])[0], sentence: (it.answers || [])[0], dictation: (it.answers || [])[0] })[it.type] || '';
 }
 
 /* ------------------------------------------------------------------ parents (English) */
@@ -865,7 +1083,32 @@ function viewParent() {
   // settings
   const len = el('select', { onchange: e => { cur.prog.settings.len = +e.target.value; saveProg(); } }, [10, 15, 20, 25, 30].map(v => el('option', { value: v, selected: cur.prog.settings.len === v }, v + ' items')));
   const nm = el('select', { onchange: e => { cur.prog.settings.newMax = +e.target.value; saveProg(); } }, [3, 5, 8, 12, 15].map(v => el('option', { value: v, selected: cur.prog.settings.newMax === v }, v + ' new')));
-  add(box, el('div', { class: 'card' }, el('h3', null, 'Settings for ' + p.name), el('p', { class: 'small' }, 'Items per session'), len, el('p', { class: 'small' }, 'Max. new items per session'), nm));
+  add(box, el('div', { class: 'card' }, el('h3', null, 'Settings for ' + p.name), el('p', { class: 'small' }, 'Items per session (in fight mode: grunts before the boss)'), len, el('p', { class: 'small' }, 'Max. new items per session'), nm));
+  // fight mode
+  const st = cur.prog.settings;
+  const sel = (key, opts) => el('select', { onchange: e => { st[key] = e.target.value; saveProg(); toast('Saved'); } }, opts.map(([v, l]) => el('option', { value: v, selected: st[key] === v }, l)));
+  const num = (key, max) => el('input', { type: 'number', min: 0, max, value: st[key], style: 'width:7em', onchange: e => { st[key] = Math.max(0, Math.min(max, Math.round(+e.target.value || 0))); saveProg(); toast('Saved'); } });
+  add(box, el('div', { class: 'card' }, el('h3', null, 'Fight mode for ' + p.name),
+    el('p', { class: 'small muted' }, 'Each question is an enemy. Right answer = hit, wrong answer = the hero loses 25 % health; at 0 the level starts again. 3 right in a row = a health pack. The boss at the end uses the "Gib mir mehr" extra items and drops points and loot. The child can switch between fight and calm mode on the home screen.'),
+    el('p', { class: 'small' }, 'Default mode'), sel('play', [['kampf', 'Fight (game)'], ['ruhig', 'Calm (classic)']]),
+    el('p', { class: 'small' }, 'Time pressure'), sel('zeit', [['aus', 'Off'], ['leicht', 'Easy: 1.6 × normal time'], ['normal', 'Test-like: 1.15 × normal time']]),
+    el('p', { class: 'small muted' }, 'Armour = the time budget of the level. It runs down while a question is open. When it is gone, health drops slowly. Time left at the boss becomes a shield. The child can push up to 3 hard questions to later, like in a real test.'),
+    el('p', { class: 'small' }, 'Boss questions'), sel('boss', [['more', 'Extra items (Gib mir mehr) – harder'], ['normal', 'Normal items (the ones with most mistakes)']]),
+    el('div', { class: 'row wrap' }, el('div', null, el('p', { class: 'small' }, 'Points per boss'), num('pts', 100)), el('div', null, el('p', { class: 'small' }, 'Max. points per day'), num('ptsDay', 500)))));
+  // chore points
+  const gm = G.gs(), open = G.pointsOpen();
+  const pc = el('div', { class: 'card' }, el('h3', null, 'Chore points (Home Assistant)'),
+    el('p', null, el('b', { style: 'font-size:1.4rem' }, open + ' points'), ' not yet added', el('span', { class: 'small muted' }, ` · today ${G.pointsToday()} of max ${st.ptsDay}`)),
+    open > 0 ? el('button', { class: 'btn-pri', onclick: () => { if (confirm(`Mark ${open} points as added in Home Assistant?`)) { gm.points.paid += open; saveProg(); go('parent'); } } }, `Mark ${open} as added`) : null);
+  const logs = gm.points.log.slice(-8).reverse();
+  if (logs.length) add(pc, el('table', { class: 'mist' }, logs.map(l => { const d = new Date(l.at); return el('tr', null, el('td', null, `${d.getDate()}.${d.getMonth() + 1}. ${pad(d.getHours())}:${pad(d.getMinutes())}`), el('td', null, '+' + l.pts), el('td', null, l.why)); })));
+  add(pc, el('p', { class: 'small muted' }, `Bosses beaten: ${gm.bosses} · K.O.s: ${gm.kos} · hero level ${G.heroLevel(gm.xp)}`));
+  add(box, pc);
+  // graphics
+  const ai = G.assetInfo();
+  add(box, el('div', { class: 'card' }, el('h3', null, 'Game graphics (this device)'),
+    ai ? el('p', { class: 'small' }, `Installed: ${(ai.paths || []).length} images${ai.version ? ' · version ' + ai.version : ''}.`) : el('p', { class: 'small muted' }, 'Not installed: the fight mode uses simple emoji fighters. Import the graphics file (lernzeit-grafik.json) with "Import pack" to get the real fighters.'),
+    ai ? el('button', { class: 'btn-sm btn-danger', onclick: async () => { if (confirm('Remove the game graphics from this device?')) { await G.removeAssets(); go('parent'); } } }, 'Remove graphics') : null));
   // profiles + pin + backup
   add(box, el('div', { class: 'card' }, el('h3', null, 'Profiles'),
     meta.profiles.map(pr => el('div', { class: 'list-item' }, el('span', null, pr.emoji), el('div', { class: 'spacer' }, pr.name),
@@ -897,6 +1140,9 @@ function buildReport() {
   lines.push('', 'Most frequent mistakes (item | correct | wrong answers given | times wrong):');
   for (const x of allEntries().filter(x => x.rec && x.rec.wrong).sort((a, b) => b.rec.wrong - a.rec.wrong).slice(0, 40))
     lines.push(`- [${x.item.id}] ${itemLabel(x.item)} | ${correctLabel(x.item)} | ${x.rec.wa.join(' / ') || '-'} | ${x.rec.wrong}x, now ${x.rec.box >= SAFE ? 'safe' : 'repetition ' + x.rec.box + '/5'}`);
+  const types = fehlerStats(null);
+  if (types.length) { lines.push('', 'Mistake types (open now = items wrong and not yet right twice in a row; tests = from corrected tests):'); for (const t of types) lines.push(`- ${t.f.title || t.id} [${t.id}]: ${t.open} open, ${t.tests} in tests`); }
+  const gm = G.gs(); if (gm.bosses || gm.xp) lines.push('', `Fight mode: ${gm.bosses} bosses beaten, ${gm.kos} K.O.s, ${gm.points.earned} points earned (${G.pointsOpen()} not yet added).`);
   if (cur.prog.flags.length) { lines.push('', 'Items the child flagged as possibly wrong:'); for (const f of cur.prog.flags) { const e = entryByKey(f.key); lines.push(`- [${f.key}] ${e ? itemLabel(e.item) + ' | ' + correctLabel(e.item) : ''} | note: ${f.note || '-'}`); } }
   return lines.join('\n');
 }
@@ -905,11 +1151,22 @@ function buildReport() {
 function viewImport() {
   const box = el('div', null, el('div', { class: 'topbar' }, el('button', { class: 'btn-ghost', onclick: () => go('parent') }, '← Back'), el('h1', { class: 'spacer', style: 'font-size:1.2rem' }, 'Import pack')));
   const ta = el('textarea', { placeholder: 'Paste the pack JSON from Claude here …', style: 'min-height:140px', autocomplete: 'off', spellcheck: 'false' });
-  const file = el('input', { type: 'file', accept: '.json,application/json,text/plain', class: 'hidden', onchange: async e => { const f = e.target.files[0]; if (f) { ta.value = await f.text(); check(); } } });
+  const file = el('input', { type: 'file', accept: '.json,application/json,text/plain', class: 'hidden', onchange: async e => { const f = e.target.files[0]; if (!f) return; const t = await f.text(); if (t.length > 300000) { ta.value = ''; check(t); } else { ta.value = t; check(); } } });
   const out = el('div');
-  function check() {
+  function check(big) {
     out.innerHTML = '';
-    let p; try { p = JSON.parse(ta.value.trim().replace(/^```(json)?|```$/g, '')); } catch (e) { add(out, el('div', { class: 'fb wrong' }, el('div', { class: 'title' }, 'Not valid JSON'), el('div', { class: 'small' }, e.message))); return; }
+    let p; try { p = JSON.parse((big || ta.value).trim().replace(/^```(json)?|```$/g, '')); } catch (e) { add(out, el('div', { class: 'fb wrong' }, el('div', { class: 'title' }, 'Not valid JSON'), el('div', { class: 'small' }, e.message))); return; }
+    if (p && p.format === 'lernzeit-assets-1') {
+      const n = Object.keys(p.files || {}).length;
+      add(out, el('div', { class: 'fb right' }, el('div', { class: 'title' }, p.title || 'Game graphics'), el('div', { class: 'small' }, `${n} images for the fight mode. They are stored on this device for all profiles.`)),
+        el('button', { class: 'btn-pri btn-big', onclick: async e => {
+          const btn = e.currentTarget; // currentTarget is gone after the await
+          btn.disabled = true; btn.textContent = 'Installing …';
+          try { const k = await G.installAssets(p); toast(`Installed ${k} images`); go('parent'); }
+          catch (err) { toast('Failed: ' + err.message, 5000); btn.disabled = false; btn.textContent = 'Install graphics'; }
+        } }, 'Install graphics'));
+      return;
+    }
     const v = validatePack(p);
     if (v.errs.length) { add(out, el('div', { class: 'fb wrong' }, el('div', { class: 'title' }, 'This pack has errors'), v.errs.map(x => el('div', { class: 'small' }, '• ' + x)), el('p', { class: 'small' }, 'Send these lines back to Claude and ask for a corrected pack.'))); return; }
     normalizePack(p);
@@ -927,17 +1184,20 @@ function viewImport() {
         for (const pid of ids) {
           const packs = store.get('lz.packs.' + pid, {}); const old = packs[p.id];
           if (old) { const oldIds = new Set(old.items.map(i => i.id)); const nNew = p.items.filter(i => !oldIds.has(i.id)).length; notes.push(`updated (${nNew} new items, progress kept)`); }
-          packs[p.id] = p; store.set('lz.packs.' + pid, packs);
+          packs[p.id] = p;
+          if (!store.set('lz.packs.' + pid, packs)) { cur = null; return; } // store.set shows the error; no success toast
         }
         cur = null; toast('Imported ' + (notes[0] || '')); go('parent');
       } }, 'Import'));
   }
   add(box, el('div', { class: 'card' }, el('p', { class: 'small muted' }, 'Choose the .json file Claude made, or paste its text.'),
-    el('button', { class: 'btn-pri', onclick: () => file.click() }, 'Choose file'), file, el('p'), ta, el('p'), el('button', { onclick: check }, 'Check pasted text')), out);
+    el('button', { class: 'btn-pri', onclick: () => file.click() }, 'Choose file'), file, el('p'), ta, el('p'), el('button', { onclick: () => check() }, 'Check pasted text')), out);
   return box;
 }
+// lz.assets describes the graphics in this device's cache: it is device state, not part of a backup
+const backupKey = k => k.startsWith('lz.') && k !== 'lz.assets';
 function downloadBackup() {
-  const data = {}; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.startsWith('lz.')) data[k] = localStorage.getItem(k); }
+  const data = {}; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (backupKey(k)) data[k] = localStorage.getItem(k); }
   const blob = new Blob([JSON.stringify({ app: 'lernzeit', version: VERSION, at: new Date().toISOString(), data })], { type: 'application/json' });
   const a = el('a', { href: URL.createObjectURL(blob), download: `lernzeit-backup-${dayStr()}.json` }); add(document.body, a); a.click(); a.remove();
 }
@@ -948,8 +1208,8 @@ function restoreBackup() {
       const b = JSON.parse(await f.files[0].text());
       if (b.app !== 'lernzeit' || !b.data) throw new Error('Not a Lernzeit backup');
       if (!confirm('Replace everything on this device with the backup from ' + (b.at || '?').slice(0, 10) + '?')) return;
-      Object.keys(localStorage).filter(k => k.startsWith('lz.')).forEach(k => localStorage.removeItem(k));
-      for (const [k, v] of Object.entries(b.data)) localStorage.setItem(k, v);
+      Object.keys(localStorage).filter(backupKey).forEach(k => localStorage.removeItem(k));
+      for (const [k, v] of Object.entries(b.data)) if (backupKey(k)) localStorage.setItem(k, v);
       meta = store.get('lz.meta', { profiles: [], active: null, pin: null }); cur = null; toast('Backup restored'); go('home');
     } catch (e) { toast('Restore failed: ' + e.message, 5000); }
   };
@@ -961,9 +1221,9 @@ if (navigator.storage && navigator.storage.persist) navigator.storage.persist().
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.register('sw.js').catch(() => {});
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && view !== 'practice') location.reload(); });
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && view !== 'practice' && view !== 'import') location.reload(); });
 }
 if ('speechSynthesis' in window) speechSynthesis.getVoices();
 if (meta.active && !meta.profiles.find(p => p.id === meta.active)) meta.active = meta.profiles[0] ? meta.profiles[0].id : null;
 history.replaceState({ v: 'home' }, '');
-render();
+G.loadAssets().catch(() => {}).then(render);
