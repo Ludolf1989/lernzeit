@@ -1,13 +1,17 @@
 // Lernzeit service worker: keeps the app working offline.
 // Bump CACHE when any app file changes, so phones fetch the new version.
-const CACHE = 'lernzeit-v1.1.0';
+const CACHE = 'lernzeit-v1.2.0';
 const KEEP = ['lernzeit-assets']; // game graphics imported on this device: never delete
 const FILES = ['./', 'index.html', 'app.js', 'game.js', 'style.css', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'];
+const EXTRA = ['icons/logo.png']; // pictures only: a missing one must not block the update
 
 self.addEventListener('install', e => {
   // cache: 'reload' skips the HTTP cache, so a new version never stores old app files
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
+  const get = f => new Request(f, { cache: 'reload' });
+  e.waitUntil(caches.open(CACHE)
+    .then(c => c.addAll(FILES.map(get)).then(() => Promise.all(EXTRA.map(f => c.add(get(f)).catch(() => {})))))
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {

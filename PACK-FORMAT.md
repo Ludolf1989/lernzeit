@@ -18,6 +18,7 @@ Re-importing a pack with the same `id` replaces its content and keeps progress f
 | `spelling` | no | `lenient` (default): case and umlaut slips count as right with a note. `strict`: they count as wrong (use for spelling and dictation). |
 | `source` | no | Where the material comes from (book, pages). |
 | `exam` | no | `{ "title", "date": "YYYY-MM-DD" or null, "chapters": [7, 11], "topics": ["…"] }`. While the test is ahead, items from these chapters or topics come first and the home screen counts down. The parent can set or change the date in the app. |
+| `daily` | no | `{ "date": "YYYY-MM-DD", "title": "…" }` makes the pack a **daily recap** (see below). A daily recap has no `exam`. |
 | `equivalents` | no | Groups of words that count as the same in German answers, e.g. `[["Julia","Iulia"],["Forum","Marktplatz"]]`. One word per entry. |
 | `topics` | no | `[{ "id", "title", "sheet" }]`. `sheet` is a short German rule sheet in simple markdown (see below). Topic ids used by items but missing here are added automatically. |
 | `fehlerarten` | no | Mistake types: `[{ "id", "title", "rule", "tests", "examples" }]`. `rule` is one or two German sentences (simple markdown). `tests` = how often this mistake happened in the child's real, corrected tests. `examples` = up to 3 examples, each a string or a `{ "wrong", "right" }` pair. Items point to them with `fehler`. The app shows the child's most frequent mistake types and trains them in "Meine Fehler besiegen". |
@@ -72,6 +73,26 @@ New sentences are built from word tiles; from the 2nd repetition they are typed.
 ### `dictation`: listen and write
 `say` (the text the phone reads aloud), `answers`, optional `lang` (default pack language), `strict` (default `true`). Needs a German voice on the phone (Android: Settings → Text-to-speech).
 
+## Daily recaps (`daily`)
+A daily recap is a small pack about what one child did in school on one day in one subject, made from photos of that day's exercise book, worksheet or board. It tests the day's work, so 8–15 items is plenty.
+
+- `id`: `tag-<subject>-<YYYY-MM-DD>` with only a–z, 0–9 and `-`, e.g. `tag-mathe-2026-12-04`, `tag-nut-2026-12-04` (Natur und Technik). Two recaps of the same subject on one day get `-2`, `-3` at the end.
+- `subject` is required in practice: it decides the island the recap belongs to (without it, the recap lands on the island "Sonstiges").
+- `daily.date` is the school day (a real date, not in the future). `daily.title` is a short German line about the content, e.g. `"Brüche erweitern"`; it is shown in the timeline.
+- No `exam`: the app drops it. Use the same item types as any pack.
+- 3 or more `more` items in the recap become its boss questions (unless the parent set *Boss questions: Normal*). With fewer, the boss takes extra items of the same subject; if the subject has none, or with *Normal*, the boss repeats the recap's hardest questions. Questions of a recap the child has not seen yet are never the boss of another fight.
+
+In the app each subject is an **island**. Inside the island, the recaps form a timeline by day (newest first). The child plays one recap as one fight. The share of right answers to the recap's own items (boss questions not counted) gives 1–3 stars: 95 % or more 3, 75 % or more 2, else 1. The best run counts. New recap items do not appear in "Heute dran" until the recap has been played; after that they come back for repetition like any item. Recaps from the last 7 days without stars are shown on the home screen.
+
+The parent page can archive recaps older than 60 days: their items and answers are deleted, the timeline keeps date, title and stars.
+
+## Several packs in one file
+*Import pack* also takes a list of packs, e.g. all recaps of one day:
+- a JSON array `[ {pack}, {pack} ]`, or
+- `{ "format": "lernpack-bundle-1", "packs": [ {pack}, {pack} ] }`.
+
+Each pack is checked on its own; the file is refused if any pack has an error or two packs share an `id`. The parent picks the profiles once for all packs in the file.
+
 ## Sheet markdown
 `## Heading`, paragraphs, `**bold**`, `- ` bullet lists, `1. ` numbered lists and `| a | b |` tables. Nothing else (no HTML, no links, no images).
 
@@ -100,9 +121,12 @@ Optional, for the fight mode. Imported with *Import pack* like a pack, but store
 |---|---|
 | `format` | Always `"lernzeit-assets-1"`. |
 | `title`, `version` | Shown on the parent page. |
-| `fighters` | `{ "<id>": { "name", "frames": { "idle", "attack", "special", "hurt", "ko" } } }`. Each frame is `{ "src", "w", "h" }`; only `idle` is required. Heroes face right, enemies face left. All frames of one fighter use the same scale (a taller frame is shown taller). |
+| `fighters` | `{ "<id>": { "name", "ranged", "frames": { "idle", "attack", "special", "hurt", "ko", "portrait", "face" } } }`. Each frame is `{ "src", "w", "h" }`; only `idle` is required. Heroes face right, enemies face left. All fight frames of one fighter use the same scale (a taller frame is shown taller). `portrait` is a larger picture for the hero choice and the boss intro; `face` is a square head crop for the avatar and the health bar (without it the app uses `portrait` or `idle`). `ranged: true` marks a fighter who shoots from where he stands instead of running in. |
 | `heroes`, `grunts`, `bosses` | Lists of fighter ids. Hero ids should stay stable, because a child's chosen hero is stored by id. |
 | `stages` | `[{ "name", "src" }]`: one background per level, in order (2:1 images, ground at the bottom). |
+| `islands` | `[{ "id", "src", "w", "h" }]`: pictures for the subject islands. The app gives each subject one island and keeps it. Without islands it shows emoji. |
+| `loot` | `{ "<key>": { "src", "w", "h" } }`: pictures for things a defeated enemy drops and for the bag. Keys the app uses: `heal`, `shield`, `zeit`, `klee`, `kristall`, `stern`, `muenzen`, `pokal`, `boom`, `meteor`. A missing key falls back to an emoji. |
+| `ui` | `{ "vs": { "src", "w", "h" } }`: the backdrop of the boss intro (hero face vs. boss face). Without it the boss comes in without the intro. |
 | `files` | `{ "<path>": "<base64>" }`: the images (WebP, PNG or JPEG) named in `src`. |
 
 Stock images in such a file usually come with a licence for personal use only: keep the file private, like the packs.

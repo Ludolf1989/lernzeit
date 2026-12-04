@@ -1,6 +1,6 @@
 /* Lernzeit – practice what school asks for. Personal use, no tracking, data stays on the device. */
 'use strict';
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 
 /* ------------------------------------------------------------------ helpers */
 const $ = (s, r = document) => r.querySelector(s);
@@ -41,6 +41,7 @@ function loadProfile(pid) {
   const prog = store.get('lz.prog.' + pid, null) || {};
   prog.items = prog.items || {}; prog.sessions = prog.sessions || []; prog.days = prog.days || {};
   prog.flags = prog.flags || []; prog.exams = prog.exams || {};
+  prog.dayStars = prog.dayStars || {}; prog.isl = prog.isl || {}; // stars per daily recap, island per subject
   prog.settings = Object.assign({ len: 15, newMax: 8, play: 'kampf', zeit: 'leicht', boss: 'more', pts: 10, ptsDay: 30 }, prog.settings || {});
   cur = { pid, packs, prog, eq: {} };
   for (const p of Object.values(packs)) cur.eq[p.id] = buildEq(p.equivalents);
@@ -171,6 +172,13 @@ function validatePack(p) {
   const need = (it, f, cond) => { if (!cond) errs.push(`Item ${it.id || '?'}: ${f} fehlt oder ist falsch.`); };
   const idList = x => Array.isArray(x) && x.every(t => typeof t === 'string');
   if (p.fehlerarten != null && !(Array.isArray(p.fehlerarten) && p.fehlerarten.every(f => f && typeof f.id === 'string'))) errs.push('"fehlerarten" muss eine Liste von { "id", "title", … } sein.');
+  if (p.daily != null) { // daily recap: what was done in school that day
+    if (!p.daily || typeof p.daily !== 'object' || !realDate(p.daily.date)) errs.push('"daily" muss { "date": "JJJJ-MM-TT", "title": "…" } sein (echtes Datum).');
+    else if (daysUntil(p.daily.date) > 0) warns.push(`Tagesarbeit mit Datum in der Zukunft (${p.daily.date}).`);
+    if (p.daily && p.daily.title != null && typeof p.daily.title !== 'string') errs.push('"daily.title" muss ein Text sein.');
+    if (p.exam) warns.push('Eine Tagesarbeit hat keinen Test ("exam" wird ignoriert).');
+    if (!p.subject) warns.push('Tagesarbeit ohne "subject" – sie landet auf der Insel „Sonstiges“.');
+  }
   for (const it of p.items) {
     if (!it.id) { errs.push('Ein Item hat keine "id".'); continue; }
     if (ids.has(it.id)) errs.push(`Item-id doppelt: ${it.id}`); ids.add(it.id);
@@ -199,7 +207,14 @@ function validatePack(p) {
   }
   return { errs: errs.slice(0, 15), warns: [...new Set(warns)].slice(0, 10) };
 }
+/** a real calendar day as JJJJ-MM-TT */
+function realDate(s) {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, m, d] = s.split('-').map(Number), t = new Date(y, m - 1, d);
+  return t.getFullYear() === y && t.getMonth() === m - 1 && t.getDate() === d;
+}
 function normalizePack(p) {
+  if (p.daily) delete p.exam;
   p.topics = p.topics || [];
   const have = new Set(p.topics.map(t => t.id));
   for (const it of p.items) { it.topics = it.topics && it.topics.length ? it.topics : ['allgemein']; for (const t of it.topics) if (!have.has(t)) { have.add(t); p.topics.push({ id: t, title: t }); } }
@@ -248,11 +263,11 @@ function nextDue(box, pack) {
   return Date.now() + ms;
 }
 function streakOf(rec) { return rec.st != null ? rec.st : (rec.last === 'right' ? 1 : 0); }
-function applyResult(entry, result, answerText, fehler) {
+function applyResult(entry, result, answerText, fehler, noStep) {
   const rec = getRec(entry.key);
   const st = streakOf(rec);
   rec.seen++; rec.lastAt = Date.now(); rec.last = result;
-  if (result === 'right') { rec.right++; rec.st = st + 1; rec.box = Math.min(rec.box + 1, 6); rec.due = nextDue(rec.box, entry.pack); }
+  if (result === 'right') { rec.right++; rec.st = st + 1; if (!noStep) { rec.box = Math.min(rec.box + 1, 6); rec.due = nextDue(rec.box, entry.pack); } }
   else {
     rec.st = 0; rec.fe = (fehler && fehler.length ? fehler : entry.item.fehler) || [];
     if (result === 'partial') { rec.partial++; rec.due = nextDue(Math.max(1, Math.min(rec.box, 2)), entry.pack); }
@@ -266,7 +281,7 @@ function inMistake(x) { return !!(x.rec && (x.rec.wrong > 0 || x.rec.partial > 0
 function isFit(x) { return !!(x.rec && x.rec.seen >= 2 && x.rec.last === 'right'); }
 function fitPct(list) { return list.length ? Math.round(100 * list.filter(isFit).length / list.length) : 0; }
 const subjectOf = pack => pack.subject || 'Sonstiges';
-function subjects() { return [...new Set(Object.values(cur.packs).map(subjectOf))].sort(); }
+function subjects() { return [...new Set(Object.values(cur.packs).map(subjectOf).concat((cur.prog.dayArchive || []).map(a => a.s)))].sort(); }
 function packsOf(subj) { return Object.values(cur.packs).filter(p => subjectOf(p) === subj); }
 function fehlerartObj(id) { for (const p of Object.values(cur.packs)) { const f = (p.fehlerarten || []).find(f => f.id === id); if (f) return f; } return { id, title: id }; }
 /** mistake types of a subject: open mistakes now (weighted) plus how often they happened in real tests */
@@ -307,14 +322,27 @@ function interleave(list) {
 /** which items a session draws from */
 function sessionFilter(mode, arg) {
   if (mode === 'today') return () => true;
-  if (mode === 'pack') return x => x.pack.id === arg;
+  if (mode === 'pack' || mode === 'day') return x => x.pack.id === arg;
   if (mode === 'topic') { const [p, t] = String(arg).includes('|') ? String(arg).split('|') : [null, arg]; return x => (!p || x.pack.id === p) && x.item.topics.includes(t); }
   const subj = String(arg || '').split('|')[0];
   return x => !subj || subjectOf(x.pack) === subj;
 }
 /** boss questions come from the same subject as the level */
 function bossFilter(mode, arg) {
+  const f = bossScope(mode, arg);
+  // a recap's questions wait for its own fight: until the child has seen them they are no boss anywhere else
+  return x => f(x) && (!isDaily(x.pack) || (mode === 'day' && x.pack.id === arg) || !!(x.rec && x.rec.seen));
+}
+function bossScope(mode, arg) {
   if (mode === 'today') return () => true;
+  if (mode === 'day') {
+    // the recap's own extra items; with fewer than 3, extra items of its subject; else (or with boss setting Normal)
+    // game.js repeats the recap's hardest questions
+    const pk = cur.packs[arg];
+    if (!pk) return () => false;
+    if (cur.prog.settings.boss !== 'normal' && pk.items.filter(i => i.more).length >= 3) return x => x.pack.id === arg;
+    return x => subjectOf(x.pack) === subjectOf(pk) && (!!x.item.more || x.pack.id === arg);
+  }
   let subj = String(arg || '').split('|')[0];
   if (mode === 'pack' || mode === 'topic') { const pk = cur.packs[mode === 'pack' ? arg : (String(arg).includes('|') ? String(arg).split('|')[0] : '')]; subj = pk ? subjectOf(pk) : ''; }
   return x => !subj || subjectOf(x.pack) === subj;
@@ -329,7 +357,8 @@ function buildSession(mode, arg) {
   if (mode === 'today' || mode === 'pack') {
     const due = base.filter(x => seen(x) && x.rec.due <= now)
       .sort((a, b) => (inFocus(b) - inFocus(a)) || (weakTopic(b) - weakTopic(a)) || (a.rec.box - b.rec.box) || (b.rec.wrong - a.rec.wrong));
-    const fresh = interleave(base.filter(x => inFocus(x) && !seen(x) && !(x.rec && x.rec.intro))
+    // new items of a daily recap come in its own fight (the timeline on the island), not in "Heute dran"
+    const fresh = interleave(base.filter(x => inFocus(x) && !seen(x) && !(x.rec && x.rec.intro) && !(mode === 'today' && isDaily(x.pack)))
       .sort((a, b) => (!!b.item.weak - !!a.item.weak) || (a.idx - b.idx)));
     const introduced = base.filter(x => x.rec && x.rec.intro && !x.rec.seen);
     out = introduced.concat(due).slice(0, n);
@@ -341,6 +370,11 @@ function buildSession(mode, arg) {
       out = out.concat(soon.slice(0, n - out.length));
     }
     if (out.length < n) out = out.concat(fresh.slice(newMax, newMax + n - out.length));
+  } else if (mode === 'day') {
+    // the day's recap: all of it, new items in order first, then the ones that went wrong
+    const fresh = base.filter(x => !seen(x)).sort((a, b) => a.idx - b.idx);
+    const rest = base.filter(seen).sort((a, b) => ((a.rec.last === 'right') - (b.rec.last === 'right')) || (a.rec.box - b.rec.box));
+    out = fresh.concat(rest).slice(0, 20);
   } else if (mode === 'mistakes') {
     const mist = all.filter(inMistake)
       .sort((a, b) => ((b.rec.last !== 'right') - (a.rec.last !== 'right')) || (b.rec.wrong - a.rec.wrong) || ((b.rec.lastAt || 0) - (a.rec.lastAt || 0)));
@@ -399,12 +433,30 @@ function startSession(mode, arg) {
 function addSeconds(sec) {
   const d = dayStr(); cur.prog.days[d] = (cur.prog.days[d] || 0) + sec; S.secs += sec;
 }
+/** writes the session record and a recap's stars, once per session. It runs as soon as the outcome is decided (boss won,
+    last answer given), so closing the app on that screen loses nothing. full: the run reached its end */
+function bookSession(full) {
+  if (!S || S.booked) return;
+  S.booked = true;
+  // lostGame: a fight lost by K.O. and finished calmly ("Ruhig weiter") is still a lost fight, not a calm round
+  cur.prog.sessions.push({ at: S.start, end: Date.now(), mode: S.mode, arg: S.arg != null ? String(S.arg).slice(0, 80) : undefined, full, n: S.right + S.wrong + S.partial, right: S.right, wrong: S.wrong, partial: S.partial, secs: Math.round(S.secs), game: S.game ? { level: S.game.level, won: S.game.won, ko: S.game.kosHere, pts: S.game.pts } : S.lostGame });
+  cur.prog.sessions = cur.prog.sessions.slice(-300);
+  // a finished daily recap: stars for the share of its own items right (boss questions do not count); the best run stays
+  if (S.mode === 'day' && full && S.dn) {
+    const r = S.dr / S.dn; S.dayStars = r >= 0.95 ? 3 : r >= 0.75 ? 2 : 1;
+    cur.prog.dayStars[S.arg] = Math.max(cur.prog.dayStars[S.arg] || 0, S.dayStars);
+    // when it was first finished: a past week's goal counts it only if that was by the week's Sunday
+    const at = cur.prog.dayAt || (cur.prog.dayAt = {}); if (!at[S.arg]) at[S.arg] = S.start;
+  }
+  saveProg();
+}
 function finishSession() {
   if (!S) return;
-  G.stopTick();
-  cur.prog.sessions.push({ at: S.start, end: Date.now(), mode: S.mode, n: S.right + S.wrong + S.partial, right: S.right, wrong: S.wrong, partial: S.partial, secs: Math.round(S.secs), game: S.game ? { level: S.game.level, won: S.game.won, ko: S.game.kosHere, pts: S.game.pts } : undefined });
-  cur.prog.sessions = cur.prog.sessions.slice(-300);
-  saveProg();
+  G.leave(); // the fight's timers and sounds end with it
+  // full: the level was won, or every question was answered (also when the child leaves on the last answer's feedback)
+  bookSession(!!((S.game && S.game.won) || S.i >= S.queue.length || (!S.game && S.answered === S.i && S.i === S.queue.length - 1)));
+  // the weekly cup is paid here, where the summary shows it; an app closed before that pays it (with a toast) at the next start
+  S.weekDone = S.weekDone || checkWeek();
   go('summary');
 }
 function streak() {
@@ -415,7 +467,7 @@ function streak() {
 }
 
 /* ------------------------------------------------------------------ router */
-let view = 'home', viewArg = null;
+let view = 'home', viewArg = null, shownDay = ''; // shownDay: the day the screen was drawn for
 function go(v, arg) { view = v; viewArg = arg; if (history.state?.v !== v) history.pushState({ v }, ''); render(); window.scrollTo(0, 0); }
 window.addEventListener('popstate', () => {
   if (!$('#modal').classList.contains('hidden')) { closeModal(); history.pushState({ v: view }, ''); return; }
@@ -424,12 +476,19 @@ window.addEventListener('popstate', () => {
   if (view !== 'home') { view = 'home'; render(); }
 });
 function render() {
-  G.stopTick();
+  if (view === 'practice') G.stopTick(); else G.leave();
+  if (pendingReload && !busyView()) { location.reload(); return; }
+  shownDay = dayStr();
   const app = $('#app'); app.innerHTML = '';
   if (!meta.profiles.length) { add(app, viewWelcome()); return; }
   if (!cur || cur.pid !== meta.active) loadProfile(meta.active);
-  const views = { home: viewHome, subject: viewSubject, practice: viewPractice, summary: viewSummary, profiles: viewProfiles, parent: viewParent, import: viewImport, topic: viewTopic };
+  // the chosen hero is the profile picture (also on the "Wer lernt?" list, so it lives in meta too)
+  const pr = profile(), hero = cur.prog.game && cur.prog.game.hero;
+  if (pr && hero && pr.hero !== hero) { pr.hero = hero; saveMeta(); }
+  const views = { home: viewHome, subject: viewSubject, practice: viewPractice, summary: viewSummary, profiles: viewProfiles, parent: viewParent, import: viewImport, topic: viewTopic, me: viewMe };
   add(app, (views[view] || viewHome)());
+  // a fight page has a sticky stage: focused fields and feedback must scroll in below it (html scroll-padding-top)
+  document.documentElement.classList.toggle('fight', view === 'practice' && !!(S && S.game));
 }
 function modal(content) {
   const m = $('#modal'); m.innerHTML = '';
@@ -493,7 +552,7 @@ function profileForm(onSave, initial = {}) {
 }
 function addProfile({ name, emoji }) { const p = { id: uid(), name, emoji }; meta.profiles.push(p); meta.active = p.id; saveMeta(); cur = null; return p; }
 function viewWelcome() {
-  return el('div', null, el('div', { class: 'big-emoji' }, '📚'), el('h1', { class: 'center' }, 'Willkommen bei Lernzeit'),
+  return el('div', null, el('img', { class: 'logo', src: 'icons/logo.png', alt: 'Lernzeit' }), el('h1', { class: 'center' }, 'Willkommen bei Lernzeit'),
     el('p', { class: 'center muted' }, 'Üben, was in der Schule wirklich drankommt.'),
     el('div', { class: 'card' }, el('h2', null, 'Wer lernt hier?'), profileForm(p => { addProfile(p); go('home'); })),
     el('div', { class: 'card' }, el('p', { class: 'small muted' }, 'Hast du ein Backup? '), el('button', { class: 'btn-sm', onclick: () => restoreBackup() }, 'Backup wiederherstellen')));
@@ -501,11 +560,127 @@ function viewWelcome() {
 function viewProfiles() {
   const box = el('div', null, topBack('Wer lernt?'));
   for (const p of meta.profiles) add(box, el('div', { class: 'card row', onclick: () => { meta.active = p.id; saveMeta(); cur = null; go('home'); } },
-    el('div', { class: 'avatar' }, p.emoji), el('div', { class: 'spacer hello' }, p.name), p.id === meta.active ? el('span', { class: 'pill good' }, 'aktiv') : null));
+    avatarEl(p), el('div', { class: 'spacer hello' }, p.name), p.id === meta.active ? el('span', { class: 'pill good' }, 'aktiv') : null));
   add(box, el('button', { class: 'btn-big', onclick: () => withPin(() => modal(el('div', null, el('h2', null, 'Neues Profil'), profileForm(p => { addProfile(p); closeModal(); go('home'); })))) }, '+ Neues Profil'));
   return box;
 }
+/** round profile picture: the hero's face, or the emoji */
+function avatarEl(p, onclick, label) {
+  const s = p.hero && G.faceSrc(p.hero);
+  return el(onclick ? 'button' : 'div', { class: 'avatar' + (s ? ' pic' : ''), onclick, 'aria-label': label }, s ? el('img', { src: s, alt: '' }) : p.emoji);
+}
 function topBack(title) { return el('div', { class: 'topbar' }, el('button', { class: 'btn-ghost', onclick: () => go('home') }, '← Zurück'), el('h1', { class: 'spacer', style: 'font-size:1.2rem' }, title)); }
+
+/* ------------------------------------------------------------------ islands (subjects), daily recaps, weekly goals */
+const WD = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+const isDaily = pk => !!(pk && pk.daily && pk.daily.date);
+function dayLabel(date) {
+  const n = daysUntil(date);
+  if (n === 0) return 'Heute';
+  if (n === -1) return 'Gestern';
+  const [y, m, d] = date.split('-').map(Number);
+  return `${WD[new Date(y, m - 1, d).getDay()]} ${pad(d)}.${pad(m)}.`;
+}
+// islands that fit a school subject; any other subject gets a free one. The choice is kept per profile.
+const ISLAND_PREF = {
+  Latein: ['ruinen', 'sand'], Deutsch: ['wasserfall', 'bauernhof'], Englisch: ['ziegelhaus', 'efeu'], Mathe: ['kristall', 'smaragd'],
+  Mathematik: ['kristall', 'smaragd'], Sachkunde: ['obstgarten', 'teich'], HSU: ['obstgarten', 'teich'], Biologie: ['teich', 'see'],
+  'Natur und Technik': ['teich', 'see'], NuT: ['teich', 'see'], Geschichte: ['sand', 'ruinen'], Erdkunde: ['vulkan', 'feuerberg'],
+  Geographie: ['vulkan', 'feuerberg'], Physik: ['lava', 'krater'], Chemie: ['krater', 'lava'], Musik: ['blumen', 'lila'],
+  Kunst: ['lila', 'blumen'], Religion: ['efeu', 'rosa'], Ethik: ['efeu', 'rosa'], Sport: ['wiese', 'see'], Informatik: ['planet', 'kristall'],
+  Französisch: ['rosa', 'obstgarten'], Sonstiges: ['gold', 'koralle'],
+};
+function islandOf(subj) {
+  const list = G.islandList(); if (!list.length) return null;
+  const map = cur.prog.isl, find = id => list.find(i => i.id === id);
+  if (map[subj] && find(map[subj])) return find(map[subj]);
+  const used = new Set(Object.entries(map).filter(([k]) => k !== subj).map(([, id]) => id));
+  const pref = (ISLAND_PREF[subj] || []).map(find).filter(i => i && !used.has(i.id));
+  let h = 0; for (const ch of subj) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  const free = list.filter(i => !used.has(i.id));
+  const pick = pref[0] || (free.length ? free[h % free.length] : list[h % list.length]);
+  map[subj] = pick.id; saveProg();
+  return pick;
+}
+function islandPic(subj, cls) { const i = islandOf(subj); return i ? el('img', { class: 'island ' + (cls || ''), src: i.img, alt: '' }) : el('div', { class: 'ico ' + (cls || '') }, iconOf(subj)); }
+function starsEl(n) { return el('span', { class: 'stars', 'aria-label': `${n} von 3 Sternen` }, '★'.repeat(n), el('i', null, '☆'.repeat(3 - n))); }
+/** one row of the recap timeline: date, title, stars (or new), tap = fight */
+function dayRow(pk, ents, withSubject) {
+  const items = ents.filter(x => x.pack === pk && !x.item.more), stars = cur.prog.dayStars[pk.id] || 0;
+  const seen = items.filter(x => x.rec && x.rec.seen).length;
+  return el('button', { class: 'day ' + (stars ? 'done' : seen ? 'half' : 'new'), onclick: () => startSession('day', pk.id) },
+    el('span', { class: 'dot' }), withSubject ? islandPic(subjectOf(pk), 'mini') : null,
+    el('div', { class: 'spacer' }, el('div', { class: 'small muted' }, [dayLabel(pk.daily.date), withSubject ? subjectOf(pk) : null, `${items.length} ${items.length === 1 ? 'Aufgabe' : 'Aufgaben'}`].filter(Boolean).join(' · ')),
+      el('b', null, pk.daily.title || pk.title)),
+    stars ? starsEl(stars) : el('span', { class: 'pill ' + (seen ? 'part' : 'bad') }, seen ? 'angefangen' : 'neu'),
+    el('span', { class: 'go' }, stars ? '↻' : cur.prog.settings.play !== 'ruhig' ? '⚔️' : '▶'));
+}
+/** recaps of the last week that have no stars yet, newest first */
+function openDays() {
+  return Object.values(cur.packs).filter(pk => isDaily(pk) && !cur.prog.dayStars[pk.id] && daysUntil(pk.daily.date) >= -6 && daysUntil(pk.daily.date) <= 0)
+    .sort((a, b) => b.daily.date.localeCompare(a.daily.date));
+}
+function weekStart(off = 0) { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (d.getDay() + 6) % 7 + 7 * off); return d; }
+function weekStats(off = 0) {
+  const ws = weekStart(off), we = new Date(ws); we.setDate(we.getDate() + 7);
+  let secs = 0, days = 0;
+  for (const d = new Date(ws); d < we; d.setDate(d.getDate() + 1)) { const x = cur.prog.days[dayStr(d)] || 0; secs += x; if (x >= 300) days++; }
+  const ss = cur.prog.sessions.filter(x => x.at >= ws.getTime() && x.at < we.getTime());
+  // wins: bosses beaten plus calm rounds played to the end, so a mode switch in mid-week neither loses nor doubles anything
+  // (version 1.1 saved no "full": its calm rounds count when they had answers)
+  return { key: dayStr(ws), ws, we, mins: Math.round(secs / 60), days, wins: ss.filter(x => x.game ? !!x.game.won : 'full' in x ? !!x.full : x.n > 0).length };
+}
+/** weekly goals of week `off` (0 = this week): practise on 5 days, beat last week's minutes, 3 wins (bosses beaten or calm
+    rounds to the end; the label follows the mode), all recaps of the week */
+function weekGoals(off = 0) {
+  const now = weekStats(off), last = weekStats(off - 1);
+  const minGoal = Math.min(150, Math.max(45, Math.ceil(last.mins * 11 / 50) * 5)); // +10 %, in steps of 5 (whole numbers: no rounding slip)
+  const goals = [
+    { icon: '📅', text: 'An 5 Tagen mindestens 5 Minuten üben', have: now.days, need: 5 },
+    { icon: '⏱️', text: `${minGoal} Minuten lernen`, sub: last.mins ? `Letzte Woche: ${last.mins} ${last.mins === 1 ? 'Minute' : 'Minuten'} – schaffst du mehr?` : null, have: now.mins, need: minGoal },
+    cur.prog.settings.play !== 'ruhig' ? { icon: '👑', text: '3 Bosse besiegen', have: now.wins, need: 3 } : { icon: '🏁', text: '3 Übungen bis zum Ende schaffen', have: now.wins, need: 3 },
+  ];
+  const recaps = Object.values(cur.packs).filter(pk => isDaily(pk) && examTs(pk.daily.date) >= now.ws.getTime() && examTs(pk.daily.date) < now.we.getTime());
+  // a past week counts only the recaps finished by its Sunday: one played later is practice, not a late cup
+  const done = pk => cur.prog.dayStars[pk.id] && (off >= 0 || ((cur.prog.dayAt || {})[pk.id] || 0) < now.we.getTime());
+  if (recaps.length) goals.push({ icon: '🏝️', text: 'Alle Tagesarbeiten dieser Woche', have: recaps.filter(done).length, need: recaps.length });
+  return { goals, now, last, done: goals.every(x => x.have >= x.need) };
+}
+/** all weekly goals reached: once per week a cup and 10 crystals. Every week since the last check is settled, so a week
+    finished in a session that was never closed (app swiped away on Sunday evening) is paid at the next start, also after
+    a long break. The first check covers only its own week: weeks before version 1.2 had no weekly goals.
+    Returns { keys: the weeks paid just now, now: this week's key } or null. */
+function checkWeek() {
+  const g = G.gs(), now = dayStr(weekStart(0)), paid = [];
+  const gap = g.weekSeen ? Math.round((weekStart(0) - examTs(g.weekSeen)) / (7 * DAY)) : 0;
+  const back = Number.isFinite(gap) ? Math.min(60, Math.max(0, gap)) : 0;
+  for (let off = -back; off <= 0; off++) {
+    const w = weekGoals(off);
+    if (!w.done || g.weeks[w.now.key]) continue;
+    g.weeks[w.now.key] = 1; g.crystals += 10; paid.push(w.now.key);
+  }
+  const moved = g.weekSeen !== now; g.weekSeen = now;
+  if (paid.length || moved) saveProg();
+  return paid.length ? { keys: paid, now } : null;
+}
+/** what paid weeks say (checkWeek's answer): which week, and the crystals of all of them */
+function weekWin(res) {
+  const n = res.keys.length, k = res.keys[0], thisWeek = res.keys.includes(res.now);
+  const title = n > 1 ? `${n} Wochen mit allen Wochenzielen geschafft!` : thisWeek ? 'Alle Wochenziele geschafft!'
+    : k === dayStr(weekStart(-1)) ? 'Du hast letzte Woche alle Wochenziele geschafft!' : `Du hast in der Woche vom ${fmtDate(k)} alle Wochenziele geschafft!`;
+  return { title: '🏆 ' + title, gems: `+${10 * n} 💎`, thisWeek, where: thisWeek ? 'schau in dein Profil.' : n > 1 ? 'die Pokale sind in deinem Profil.' : 'der Pokal ist in deinem Profil.' };
+}
+function records() {
+  const days = cur.prog.days, ds = Object.keys(days).filter(k => days[k] >= 60).sort();
+  let best = 0, run = 0, prev = null;
+  for (const k of ds) { const t = examTs(k); run = prev != null && Math.round((t - prev) / DAY) === 1 ? run + 1 : 1; best = Math.max(best, run); prev = t; }
+  return {
+    streak: best,
+    right: Object.values(cur.prog.items).reduce((a, r) => a + (r.right || 0), 0) + (cur.prog.rightArch || 0), // archived recaps keep their count
+    mins: Math.round(Object.values(days).reduce((a, x) => a + x, 0) / 60),
+    stars: Object.values(cur.prog.dayStars).reduce((a, x) => a + x, 0),
+  };
+}
 
 /* ------------------------------------------------------------------ view: home */
 const SUBJECT_ICON = { Latein: '🏛️', Deutsch: '✏️', Englisch: '💂', Mathe: '➗', Sachkunde: '🌱', Sonstiges: '📚' };
@@ -519,10 +694,10 @@ function viewHome() {
   const today = Math.round((cur.prog.days[dayStr()] || 0) / 60);
   const st = cur.prog.settings, kampf = st.play !== 'ruhig';
   const box = el('div', null,
-    el('div', { class: 'topbar' }, el('button', { class: 'avatar', onclick: () => go('profiles'), 'aria-label': 'Profil wechseln' }, p.emoji),
+    el('div', { class: 'topbar' }, avatarEl(p, () => go('me'), 'Mein Profil'),
       el('div', { class: 'spacer hello' }, 'Hallo ' + p.name + '!'),
       el('button', { class: 'btn-ghost', onclick: () => withPin(() => go('parent')), 'aria-label': 'Eltern' }, '⚙︎ Eltern')));
-  if (!Object.keys(cur.packs).length) {
+  if (!Object.keys(cur.packs).length && !(cur.prog.dayArchive || []).length) {
     add(box, el('div', { class: 'card center' }, el('div', { class: 'big-emoji' }, '📦'), el('h2', null, 'Noch kein Lernpaket'),
       el('p', { class: 'muted' }, 'Mama oder Papa importieren ein Paket mit dem Stoff aus der Schule.'),
       el('button', { class: 'btn-pri', onclick: () => withPin(() => go('import')) }, 'Paket importieren')));
@@ -539,23 +714,38 @@ function viewHome() {
     el('button', { class: kampf ? '' : 'sel', onclick: () => { st.play = 'ruhig'; saveProg(); render(); } }, '📝 Ruhig'));
   const heroBtn = kampf ? el('button', { class: 'btn-ghost btn-sm', onclick: () => G.heroPicker(() => render()) }, G.gs().hero ? 'Held: ' + ((G.heroList().find(h => h.id === G.gs().hero) || {}).name || '?') : 'Held wählen') : null;
   add(box, el('div', { class: 'row' }, seg, el('span', { class: 'spacer' }), heroBtn));
-  add(box, el('h2', null, 'Fächer'));
+  const ents = allEntries(), todo = openDays();
+  if (todo.length) add(box, el('h2', null, '📅 Tagesarbeit'), el('div', { class: 'card daylist' }, todo.slice(0, 4).map(pk => dayRow(pk, ents, true)),
+    todo.length > 4 ? el('p', { class: 'small muted' }, `… und ${todo.length - 4} mehr auf den Inseln`) : null));
+  add(box, el('h2', null, 'Deine Inseln'));
   for (const subj of subjects()) {
     const packs = packsOf(subj), items = base.filter(x => subjectOf(x.pack) === subj);
     const next = upcomingExams(packs)[0];
     const dueN = items.filter(x => x.rec && x.rec.seen && x.rec.due <= now).length;
-    const newN = items.filter(x => !(x.rec && x.rec.seen)).length;
-    const mist = allEntries().filter(x => subjectOf(x.pack) === subj && inMistake(x)).length;
+    const newN = items.filter(x => !(x.rec && x.rec.seen) && !isDaily(x.pack)).length;
+    const mist = ents.filter(x => subjectOf(x.pack) === subj && inMistake(x)).length;
+    const days = packs.filter(pk => isDaily(pk) && !cur.prog.dayStars[pk.id]).length;
     const fitList = next ? focusEntries(next.pk) : items;
     const fit = fitPct(fitList);
+    const archN = packs.length ? 0 : (cur.prog.dayArchive || []).filter(a => a.s === subj).length; // only archived days left
+    const pill = next ? el('span', { class: 'pill ' + (next.ex.left != null && next.ex.left <= 3 ? 'bad' : 'part') }, whenText(next.ex))
+      : days ? el('span', { class: 'pill part' }, '📅 ' + days + ' offen') : packs.some(pk => !isDaily(pk)) ? el('span', { class: 'pill' }, 'Grundwissen') : archN ? el('span', { class: 'pill' }, 'archiviert') : null;
     add(box, el('button', { class: 'card subject', onclick: () => go('subject', subj) },
-      el('div', { class: 'ico' }, iconOf(subj)),
+      islandPic(subj),
       el('div', { class: 'spacer' },
-        el('div', { class: 'row' }, el('b', { class: 'spacer' }, subj), next ? el('span', { class: 'pill ' + (next.ex.left != null && next.ex.left <= 3 ? 'bad' : 'part') }, whenText(next.ex)) : el('span', { class: 'pill' }, 'Grundwissen')),
-        el('div', { class: 'row fitrow' }, el('span', { class: 'small muted' }, next ? 'Test-Fit' : 'Sicher'), el('div', { class: 'bar spacer' }, el('div', { style: `width:${fit}%` })), el('b', { class: 'small' }, fit + '%')),
-        el('div', { class: 'small muted' }, [next ? next.ex.title : null, dueN ? dueN + ' fällig' : null, newN ? newN + ' neu' : null, mist ? mist + ' Fehler offen' : null].filter(Boolean).join(' · ') || 'Alles erledigt 👍'))));
+        el('div', { class: 'row' }, el('b', { class: 'spacer' }, subj), pill),
+        archN ? null : el('div', { class: 'row fitrow' }, el('span', { class: 'small muted' }, next ? 'Test-Fit' : 'Sicher'), el('div', { class: 'bar spacer' }, el('div', { style: `width:${fit}%` })), el('b', { class: 'small' }, fit + '%')),
+        el('div', { class: 'small muted' }, archN ? `${archN} ${archN === 1 ? 'Tag' : 'Tage'} im Archiv` : [next ? next.ex.title : null, days ? days + (days === 1 ? ' Tagesarbeit' : ' Tagesarbeiten') : null, dueN ? dueN + ' fällig' : null, newN ? newN + ' neu' : null, mist ? mist + ' Fehler offen' : null].filter(Boolean).join(' · ') || 'Alles erledigt 👍'))));
   }
-  if (kampf) add(box, G.trophyCard());
+  // the profile: level, crystals and this week's goals at a glance
+  // the app always starts here: pay a week finished in a session that was never closed
+  const paidWeek = checkWeek();
+  if (paidWeek) { const w = weekWin(paidWeek); setTimeout(() => toast(`${w.title} ${w.gems}` + (w.thisWeek ? ' – ' + w.where : ''), 4000), 300); }
+  const w = weekGoals(), g = G.gs(), ok = w.goals.filter(x => x.have >= x.need).length;
+  add(box, el('button', { class: 'card me-teaser', onclick: () => go('me') }, avatarEl(p),
+    el('div', { class: 'spacer' }, el('b', null, kampf ? `Level ${G.heroLevel(g.xp)} · ${g.crystals} 💎` : 'Mein Profil'),
+      el('div', { class: 'small muted' }, `Wochenziele: ${ok} von ${w.goals.length} geschafft`), el('div', { class: 'bar' }, el('div', { style: `width:${Math.round(100 * ok / w.goals.length)}%` }))),
+    el('span', { class: 'go' }, '›')));
   return box;
 }
 /** topic rows of a pack. onlyExam: only the sections of the open test; others: only the sections outside it */
@@ -577,8 +767,26 @@ function topicRows(pk, onlyExam, others) {
 }
 function viewSubject() {
   const subj = viewArg, packs = packsOf(subj);
-  if (!packs.length) { setTimeout(() => go('home')); return el('div'); }
-  const box = el('div', null, topBack(iconOf(subj) + ' ' + subj));
+  const arch = (cur.prog.dayArchive || []).filter(a => a.s === subj).sort((a, b) => b.d.localeCompare(a.d));
+  if (!packs.length && !arch.length) { setTimeout(() => go('home')); return el('div'); }
+  const box = el('div', null, topBack('Insel ' + subj));
+  const isl = islandOf(subj);
+  if (isl) add(box, el('div', { class: 'isle-head' }, el('img', { class: 'island big', src: isl.img, alt: '' })));
+  // daily recaps: one fight per school day, newest first; the archive keeps old ones as a line
+  const ents = allEntries(), days = packs.filter(isDaily).sort((a, b) => b.daily.date.localeCompare(a.daily.date));
+  if (days.length || arch.length) {
+    const tl = el('div', { class: 'card daylist timeline' }, el('h3', null, '📅 Tagesarbeit'),
+      el('p', { class: 'small muted' }, `Was ihr in der Schule gemacht habt: ${cur.prog.settings.play !== 'ruhig' ? 'ein Kampf' : 'eine Übung'} pro Tag. Drei Sterne, wenn alles sitzt!`));
+    const older = el('div', { class: days.length ? 'hidden' : '' }), SHOW = 6; // only archived days: show them open
+    days.forEach((pk, i) => add(i < SHOW ? tl : older, dayRow(pk, ents)));
+    for (const a of arch) add(older, el('div', { class: 'day arch' }, el('span', { class: 'dot' }),
+      el('div', { class: 'spacer' }, el('div', { class: 'small muted' }, dayLabel(a.d) + ' · archiviert'), el('b', null, a.t)), a.st ? starsEl(a.st) : null));
+    const nOld = Math.max(0, days.length - SHOW) + arch.length;
+    if (!days.length) add(tl, older);
+    else if (nOld) add(tl, el('button', { class: 'btn-ghost', onclick: e => { older.classList.toggle('hidden'); e.currentTarget.textContent = (older.classList.contains('hidden') ? '▸ ' : '▾ ') + `Ältere Tage (${nOld})`; } }, `▸ Ältere Tage (${nOld})`), older);
+    add(box, tl);
+  }
+  if (!packs.length) return box; // only archived days left: nothing to practise here
   const upcoming = upcomingExams(packs);
   for (const { pk, ex } of upcoming) {
     const focus = focusEntries(pk), fit = fitPct(focus);
@@ -596,7 +804,7 @@ function viewSubject() {
       add(box, el('button', { class: 'btn-ghost', onclick: e => { c.classList.toggle('hidden'); e.currentTarget.textContent = (c.classList.contains('hidden') ? '▸ ' : '▾ ') + label; } }, '▸ ' + label), c);
     }
   }
-  const basics = packs.filter(pk => !pk.exam);
+  const basics = packs.filter(pk => !pk.exam && !isDaily(pk));
   if (basics.length) add(box, el('h2', null, 'Grundwissen'));
   for (const pk of basics) {
     const items = allEntries().filter(x => x.pack === pk && !x.item.more), fit = fitPct(items);
@@ -653,6 +861,53 @@ function viewTopic() {
     el('button', { class: 'btn-big', onclick: () => showSheet(tid, pk) }, (t && t.sheet) ? 'Merkblatt ansehen' : 'Wortliste ansehen'));
 }
 
+/* ------------------------------------------------------------------ view: my profile (hero, goals, records, shop) */
+function viewMe() {
+  const p = profile(), g = G.gs(), kampf = cur.prog.settings.play !== 'ruhig';
+  const hero = G.heroList().find(h => h.id === g.hero), lv = G.heroLevel(g.xp), xpIn = g.xp % 300;
+  const box = el('div', null, topBack('Mein Profil'));
+  add(box, el('div', { class: 'card me' },
+    el('div', { class: 'row' }, avatarEl(Object.assign({}, p, { hero: g.hero })),
+      el('div', { class: 'spacer' }, el('div', { class: 'hello' }, p.name), el('div', { class: 'small muted' }, hero ? 'Dein Held: ' + hero.name : 'Noch kein Held gewählt')),
+      el('button', { class: 'btn-pri btn-sm', onclick: () => G.heroPicker(() => render()) }, hero ? 'Held wechseln' : 'Held wählen')),
+    el('div', { class: 'row fitrow' }, el('b', null, 'Level ' + lv), el('div', { class: 'bar spacer xp' }, el('div', { style: `width:${Math.round(100 * xpIn / 300)}%` })), el('span', { class: 'small muted' }, `${xpIn}/300 ⭐`)),
+    el('p', { class: 'small muted' }, `Noch ${300 - xpIn} Erfahrung bis Level ${lv + 1}. Erfahrung gibt es für richtige Antworten, schnelle Treffer und Bosse.`)));
+  // weekly goals (the reward is given once per week)
+  const fresh = checkWeek(), w = weekGoals(), won = !!g.weeks[w.now.key], cups = Object.keys(g.weeks).length;
+  const wc = el('div', { class: 'card goals' }, el('div', { class: 'row' }, el('h3', { class: 'spacer' }, '🎯 Wochenziele'), el('span', { class: 'small muted' }, 'bis Sonntag')));
+  for (const x of w.goals) add(wc, el('div', { class: 'goal' + (x.have >= x.need ? ' ok' : '') },
+    el('div', { class: 'row' }, el('span', null, x.have >= x.need ? '✅' : x.icon), el('span', { class: 'spacer' }, x.text), el('b', { class: 'small' }, `${Math.min(x.have, x.need)}/${x.need}`)),
+    el('div', { class: 'bar' }, el('div', { style: `width:${Math.round(100 * Math.min(1, x.have / x.need))}%` })),
+    x.sub ? el('div', { class: 'small muted' }, x.sub) : null));
+  const cupImg = G.lootImg('pokal');
+  add(wc, el('div', { class: 'row cup' }, cupImg ? el('img', { src: cupImg, alt: '' }) : el('span', { class: 'big-emoji' }, '🏆'),
+    el('p', { class: 'small spacer' }, won ? 'Alle Wochenziele geschafft – der Wochen-Pokal und 10 💎 sind deine!' : 'Schaffst du alle Ziele bis Sonntag? Dann gibt es den Wochen-Pokal und 10 💎.',
+      cups ? el('b', null, ` Deine Pokale: ${cups}`) : null)));
+  if (fresh) { const fw = weekWin(fresh); toast(`${fw.title} ${fw.gems}`, 3500); G.sfx('win'); }
+  add(box, wc);
+  // records: only against yourself
+  const r = records(), tile = (ico, n, label) => el('div', { class: 'stat' }, el('b', null, ico + ' ' + n), el('span', { class: 'small muted' }, label));
+  add(box, el('h2', null, '📈 Deine Rekorde'), el('div', { class: 'stats three recs' },
+    tile('🔥', r.streak, 'Tage am Stück'), tile('⚡', g.bestCombo, 'beste Combo'), tile('👑', g.bosses, 'Bosse besiegt'),
+    tile('✅', r.right, 'richtige Antworten'), tile('⏱️', r.mins, 'Minuten gelernt'), tile('⭐', r.stars, 'Sterne (Tagesarbeit)')));
+  if (kampf) add(box, shopCard(), G.trophyCard());
+  add(box, el('p'), el('button', { class: 'btn-big', onclick: () => go('profiles') }, 'Profil wechseln'));
+  return box;
+}
+/** crystals from loot buy helpers for the fight */
+function shopCard() {
+  const g = G.gs();
+  const c = el('div', { class: 'card shop' }, el('div', { class: 'row' }, el('h3', { class: 'spacer' }, '💎 Schatzkammer'), el('b', { class: 'gems' }, g.crystals + ' 💎')),
+    el('p', { class: 'small muted' }, 'Besiegte Gegner lassen manchmal Beute fallen – tippe sie an! Hier tauschst du Kristalle gegen Hilfen für den Kampf.'));
+  for (const [k, price] of G.SHOP) {
+    const it = G.FOOD[k] || G.JOKER[k], can = g.crystals >= price && g.inv[k] < G.MAX_INV;
+    add(c, el('div', { class: 'list-item' }, el('span', { class: 'bagi' }, G.invLabel(k, '')),
+      el('div', { class: 'spacer' }, el('b', null, it.name), el('div', { class: 'small muted' }, it.tip || `+${it.hp} % Leben im Kampf`), el('div', { class: 'small' }, `In der Tasche: ${g.inv[k]} von ${G.MAX_INV}`)),
+      el('button', { class: 'btn-sm' + (can ? ' btn-pri' : ''), onclick: () => { if (G.buy(k)) { toast('Gekauft: ' + it.name); render(); } } }, price + ' 💎')));
+  }
+  return c;
+}
+
 /* ------------------------------------------------------------------ view: practice */
 function viewPractice() {
   window.scrollTo(0, 0); // every new question starts at the top (Weiter, Später and restart only re-render)
@@ -682,14 +937,34 @@ function viewPractice() {
   };
   const r = RENDER[entry.item.type];
   r(ctx);
-  if (S.game) G.onQuestion(S, ctx);
-  setTimeout(() => { const f = card.querySelector('input,textarea'); if (f) focusField(f); }, 60);
+  if (S.game) {
+    G.onQuestion(S, ctx);
+    // boss intro: answering waits until the boss is on the stage (a tap during the VS splash would play the moves under it)
+    const w = (S.game.introEnd || 0) - Date.now();
+    if (w > 0) { card.inert = ctx.footer.inert = true; setTimeout(() => { card.inert = ctx.footer.inert = false; }, w); }
+  }
+  // in the fight the new enemy walks in on the big stage first; the keyboard (slim stage) comes after
+  setTimeout(() => { const f = card.querySelector('input,textarea'); if (f && f.isConnected && !f.disabled && !isField(document.activeElement)) focusField(f); }, S.game ? (S.game.introMs || 650) : 60);
   return wrap;
 }
-/** focus a field and keep it clear of the fixed footer (html scroll-padding-bottom) */
+/** focus a field and keep it clear of the fixed footer and the sticky stage (html scroll-padding) */
 function focusField(f) { f.focus({ preventScroll: true }); f.scrollIntoView({ block: 'nearest' }); }
-// the soft keyboard shrinks the page (interactive-widget=resizes-content): bring the field back above the footer
-window.addEventListener('resize', () => { const a = document.activeElement; if (a && a.matches('#app input, #app textarea')) a.scrollIntoView({ block: 'nearest' }); });
+/* The soft keyboard shrinks the page (interactive-widget=resizes-content). While a text field has focus on a
+   short page, html.kb turns the fight stage into a slim bar, so the task stays readable; the moves wait until
+   the keyboard is gone (G.onAnswer). */
+const KB_H = 560;
+const isField = a => !!(a && a.matches && a.matches('#app input[type=text], #app textarea'));
+let kbOffAt = 0;
+function kbUpdate() {
+  const root = document.documentElement, on = isField(document.activeElement) && window.innerHeight < KB_H;
+  if (!on && root.classList.contains('kb')) kbOffAt = Date.now();
+  root.classList.toggle('kb', on);
+}
+/** the keyboard was just put away and may still be sliding down */
+const kbClosing = () => Date.now() - kbOffAt < 900;
+document.addEventListener('focusin', kbUpdate);
+document.addEventListener('focusout', () => setTimeout(kbUpdate, 0));
+window.addEventListener('resize', () => { kbUpdate(); const a = document.activeElement; if (a && a.matches('#app input, #app textarea')) a.scrollIntoView({ block: 'nearest' }); });
 function setFooter(ctx, buttons) { ctx.footer.innerHTML = ''; add(ctx.footer, ...buttons); }
 function primaryBtn(label, fn, disabled) { return el('button', { class: 'btn-pri btn-big', onclick: fn, disabled }, label); }
 function hintBtn(ctx) {
@@ -699,7 +974,7 @@ function hintBtn(ctx) {
 function kindLabel(item, pack) {
   const k = item.kind || { vocab: 'Wortschatz', typed: 'Aufgabe', choice: Array.isArray(item.answer) ? 'Mehrfachauswahl' : 'Auswahl', kasus: 'Kasus und Numerus', cloze: 'Lückentext', fix: 'Fehlerjagd', sentence: item.latin ? 'Übersetzen' : 'Schreiben', dictation: 'Diktat' }[item.type];
   const ch = item.chapter && item.chapter.length ? 'Lektion ' + item.chapter.join(', ') : null;
-  return [item.more ? '🚀 Extra' : null, pack.subject, k, ch].filter(Boolean).join(' · ');
+  return [item.more ? '🚀 Extra' : null, isDaily(pack) ? '📅 ' + dayLabel(pack.daily.date) : null, pack.subject, k, ch].filter(Boolean).join(' · ');
 }
 function textInput(ctx, placeholder, onEnter, multiline) {
   const attrs = { placeholder, autocomplete: 'off', autocorrect: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': placeholder };
@@ -713,17 +988,25 @@ function onDone(ctx, result, info) {
   const sec = Math.min((Date.now() - S.itemStart) / 1000, 90); addSeconds(sec);
   if (result === 'seen') { // study card
     const rec = getRec(entry.key); rec.intro = true; saveProg();
-    const follow = { key: entry.key, mode: info.known ? 'one' : 'mc' };
+    const follow = Object.assign({ key: entry.key, mode: info.known ? 'one' : 'mc' }, q.boss ? { boss: true } : {});
     S.queue.splice(Math.min(S.i + (info.known ? 1 : 3), S.queue.length), 0, follow);
     S.i++; render(); return;
   }
-  applyResult(entry, result, info.answer, info.fehler);
+  S.answered = S.i; // this question has its answer (finishSession: leaving on the last feedback still counts as finished)
+  // right again before it is due (a boss that repeats this fight's question, a recap played twice): it counts, but no step up the boxes
+  const noStep = result === 'right' && !!((q.replay || S.mode === 'day') && entry.rec && entry.rec.seen && entry.rec.due > Date.now());
+  applyResult(entry, result, info.answer, info.fehler, noStep);
   if (result === 'right') S.right++; else if (result === 'partial') S.partial++; else { S.wrong++; if (!S.wrongKeys.includes(entry.key)) S.wrongKeys.push(entry.key); }
+  if (S.mode === 'day' && entry.pack.id === S.arg && !q.boss) { S.dn = (S.dn || 0) + 1; if (result === 'right') S.dr = (S.dr || 0) + 1; }
   // asked again later: wrong answers up to twice; in the boss fight every miss, so the fight ends in a win or a K.O.
   const inBoss = S.game && S.game.phase === 'boss';
-  if (result !== 'right' && (inBoss || (result === 'wrong' && (q.rep || 0) < 2))) S.queue.splice(Math.min(S.i + 3, S.queue.length), 0, Object.assign({ key: entry.key, rep: (q.rep || 0) + 1 }, q.boss ? { boss: true } : {}));
+  const again = result !== 'right' && (inBoss || (result === 'wrong' && (q.rep || 0) < 2));
+  if (again) S.queue.splice(Math.min(S.i + 3, S.queue.length), 0, Object.assign({ key: entry.key, rep: (q.rep || 0) + 1 }, q.boss ? { boss: true } : {}, q.replay ? { replay: true } : {}));
   saveProg();
-  const gr = S.game ? G.onAnswer(S, ctx, result, info) : null;
+  const gr = S.game ? G.onAnswer(S, ctx, result, Object.assign({}, info, { again })) : null;
+  // the outcome is decided (boss won, or the last question answered and nothing comes back): book it now
+  const last = S.i === S.queue.length - 1;
+  if ((gr && gr.bossWon) || (!S.game && last) || (S.game && gr && !gr.heroKo && last && S.game.phase === 'grunts' && !G.canBoss(S))) bookSession(true);
   showFeedback(ctx, result, info, gr);
 }
 function showFeedback(ctx, result, info, gr) {
@@ -756,7 +1039,9 @@ function showFeedback(ctx, result, info, gr) {
   const next = gr && gr.bossWon ? primaryBtn('🏆 Beute ansehen', () => finishSession()) : primaryBtn('Weiter', () => { S.i++; render(); });
   setFooter(ctx, [next]);
   next.focus({ preventScroll: true });
-  setTimeout(() => fb.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), gr ? 700 : 50);
+  // in the fight the gaps flash one by one with their moves: show the solution box after that
+  const gaps = info.parts && info.parts.list && info.parts.list.length > 1 ? info.parts.list.length : 0;
+  setTimeout(() => fb.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), gr ? (gaps ? gaps * 760 + 500 : 700) : 50);
 }
 function flagItem(entry) {
   const note = prompt('Was stimmt nicht? (optional)') ;
@@ -883,31 +1168,55 @@ function fullGap(before, answers) { return answers[0]; }
 RENDER.cloze = ctx => {
   const { item, pack } = ctx.entry;
   const parts = item.text.split('___'), inputs = [];
+  const multi = parts.length > 2; // more than one gap: "Nächste Lücke" until every gap is filled, then "Prüfen"
+  let at = -1; // the gap that had the focus last
   const line = el('div', { class: 'cloze' });
   parts.forEach((p, i) => {
     add(line, p);
     if (i < parts.length - 1) {
       const w = Math.max(...item.answers[i].map(a => a.length)) + 2;
-      const inp = textInput(ctx, '…', () => { if (i < inputs.length - 1) focusField(inputs[i + 1]); else check(); });
+      const inp = textInput(ctx, '…', () => advance(i));
+      if (multi) inp.setAttribute('enterkeyhint', 'next');
       inp.style.width = `${Math.max(3, w)}ch`; inp.setAttribute('aria-label', 'Lücke ' + (i + 1)); inputs.push(inp); add(line, inp);
+      inp.addEventListener('focus', () => { at = i; });
+      inp.addEventListener('input', update);
     }
   });
   add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), el('div', { class: 'prompt' }, item.prompt || 'Ergänze die Lücken.'), item.context ? el('div', { class: 'context' }, item.context) : null, line);
+  const empty = () => inputs.filter(x => !x.value.trim());
+  /** Enter or "Nächste Lücke": on to the next empty gap (round the end); all filled: check */
+  function advance(from) {
+    const e = empty();
+    if (!e.length) { check(); return; }
+    if (e.length === 1 && e[0] === inputs[from]) { toast('Schreib etwas in diese Lücke – raten ist erlaubt!'); focusField(inputs[from]); return; }
+    for (let k = 1; k <= inputs.length; k++) { const x = inputs[(from + k + inputs.length) % inputs.length]; if (!x.value.trim()) { focusField(x); return; } }
+  }
+  const main = primaryBtn(multi ? 'Nächste Lücke ›' : 'Prüfen', () => { if (multi && empty().length) advance(at); else check(); });
+  // hopping to the next gap must not close the keyboard: the button must not take the focus
+  if (multi) main.addEventListener('mousedown', e => { if (empty().length) e.preventDefault(); });
+  function update() {
+    if (!multi) return;
+    const left = empty().length;
+    main.textContent = left ? 'Nächste Lücke ›' : 'Prüfen';
+    main.classList.toggle('next', !!left);
+    inputs.forEach(x => x.setAttribute('enterkeyhint', left ? 'next' : 'done'));
+  }
   function check() {
     if (inputs.some(i => !i.value.trim())) { toast('Fülle alle Lücken aus.'); return; }
-    let ok = 0; const notes = new Set(), fe = new Set();
+    let ok = 0; const notes = new Set(), fe = new Set(), list = [];
     inputs.forEach((inp, i) => {
       const m = bestMatch(inp.value, item.answers[i], { lang: ctx.lang, strict: ctx.strict, eq: ctx.eq });
-      inp.classList.add(m.ok ? 'ok' : 'no');
+      inp.classList.add(m.ok ? 'ok' : 'no'); list.push(!!m.ok);
       if (m.ok) { ok++; m.notes.forEach(n => notes.add(n)); }
       else { m.notes.forEach(n => notes.add('strict_' + n)); ((item.gap_fehler || [])[i] || []).forEach(t => fe.add(t)); }
     });
     const filled = parts.map((p, i) => p + (i < parts.length - 1 ? item.answers[i][0] : '')).join('');
     const showFilled = parts.map((p, i) => p + (i < parts.length - 1 ? fullGap(p, item.answers[i]) : '')).join('').replace(/\n/g, ' ');
     ctx.done(ok === inputs.length ? 'right' : 'wrong', { answer: inputs.map(i => i.value).join(' | '), correct: showFilled, showCorrect: true, notes: [...notes], speak: filled.replace(/\n/g, ' '),
-      parts: { hit: ok, total: inputs.length }, fehler: fe.size ? [...fe] : null, msg: ok && ok < inputs.length ? `${ok} von ${inputs.length} Lücken richtig.` : null });
+      parts: { hit: ok, total: inputs.length, list, nodes: inputs }, fehler: fe.size ? [...fe] : null, msg: ok && ok < inputs.length ? `${ok} von ${inputs.length} Lücken richtig.` : null });
   }
-  setFooter(ctx, [hintBtn(ctx), primaryBtn('Prüfen', check)].filter(Boolean));
+  setFooter(ctx, [hintBtn(ctx), main].filter(Boolean));
+  update();
 };
 RENDER.fix = ctx => {
   const { item, pack } = ctx.entry;
@@ -984,7 +1293,7 @@ RENDER.dictation = ctx => {
   const can = 'speechSynthesis' in window;
   const play = el('button', { class: 'btn-big speak keep', onclick: () => speak(item.say, lang, true) }, '🔊 Anhören');
   const slow = el('button', { class: 'btn-sm keep', onclick: () => speak(item.say, lang, true, 0.6) }, '🐢 langsam');
-  add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), el('div', { class: 'prompt' }, 'Hör zu und schreib genau.'), can ? play : el('button', { class: 'keep', onclick: e => { e.currentTarget.textContent = item.say; setTimeout(() => { e.currentTarget.textContent = 'Nochmal zeigen'; }, 2500); } }, 'Wort zeigen (2 Sek.)'), can ? el('p', null, slow) : null, inp);
+  add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), el('div', { class: 'prompt' }, 'Hör zu und schreib genau.'), can ? play : el('button', { class: 'keep', onclick: e => { const b = e.currentTarget; b.textContent = item.say; clearTimeout(b._hide); b._hide = setTimeout(() => { b.textContent = 'Nochmal zeigen'; }, 2500); } }, 'Wort zeigen (2 Sek.)'), can ? el('p', null, slow) : null, inp);
   if (can) setTimeout(() => speak(item.say, lang, true), 250);
   function check() {
     if (!inp.value.trim()) { toast('Schreib, was du gehört hast.'); return; }
@@ -1013,13 +1322,26 @@ function viewSummary() {
     S.game ? G.summaryBlock(S) : null,
     el('div', { class: 'stats' }, el('div', { class: 'stat' }, el('b', null, S.right), el('span', { class: 'small muted' }, 'richtig')), el('div', { class: 'stat' }, el('b', null, S.wrong + S.partial), el('span', { class: 'small muted' }, 'noch üben'))),
     el('p', { class: 'center' }, `🔥 ${streak()} ${streak() === 1 ? 'Tag' : 'Tage'} in Folge · ${today} ${today === 1 ? 'Minute' : 'Minuten'} heute`));
+  // the stars of this run; the recap keeps its best run, so "again" aims one above that
+  const bestDay = S.dayStars ? Math.max(S.dayStars, cur.prog.dayStars[S.arg] || 0) : 0;
+  if (S.dayStars) add(box, el('div', { class: 'card center' }, el('div', { class: 'bigstars' }, starsEl(S.dayStars)),
+    el('p', null, S.dayStars === 3 ? 'Tagesarbeit perfekt – alles gewusst!' : bestDay === 3 ? 'Tagesarbeit geschafft! Deine beste Runde hatte 3 Sterne.' : `Tagesarbeit geschafft! Nochmal für ${bestDay + 1} Sterne?`)));
+  if (S.weekDone) { const w = weekWin(S.weekDone); add(box, el('div', { class: 'card center weekwin' }, el('b', null, w.title), el('p', null, `${w.gems} – ${w.where}`))); }
   if (S.wrongKeys.length) {
     const c = el('div', { class: 'card' }, el('h3', null, 'Diese kommen bald wieder:'));
     for (const k of S.wrongKeys) { const e = entryByKey(k); if (e) add(c, el('div', { class: 'list-item' }, el('div', { class: 'spacer pre' }, itemLabel(e.item), el('div', { class: 'small muted' }, correctLabel(e.item))))); }
     add(box, c);
   }
-  const back = () => { const m = S.mode, a = S.arg; S = null; if (m !== 'today') { const pk = m === 'pack' ? cur.packs[a] : null; const subj = pk ? subjectOf(pk) : String(a || '').split('|')[0]; const tp = m === 'topic' && String(a).includes('|') ? cur.packs[String(a).split('|')[0]] : null; const s2 = tp ? subjectOf(tp) : subj; if (s2 && packsOf(s2).length) { go('subject', s2); return; } } go('home'); };
-  add(box, el('button', { class: 'btn-pri btn-big', onclick: () => startSession(S.mode, S.arg) }, S.game ? (won ? '⚔️ Nächstes Level' : '⚔️ Nochmal kämpfen') : 'Noch eine Runde'), el('p'), el('button', { class: 'btn-big', onclick: back }, 'Fertig'));
+  const back = () => { const m = S.mode, a = S.arg; S = null; if (m !== 'today') { const pk = m === 'pack' || m === 'day' ? cur.packs[a] : null; const subj = pk ? subjectOf(pk) : String(a || '').split('|')[0]; const tp = m === 'topic' && String(a).includes('|') ? cur.packs[String(a).split('|')[0]] : null; const s2 = tp ? subjectOf(tp) : subj; if (s2 && packsOf(s2).length) { go('subject', s2); return; } } go('home'); };
+  let again = S.game ? (won ? '⚔️ Nächstes Level' : '⚔️ Nochmal kämpfen') : 'Noch eine Runde', againFn = () => startSession(S.mode, S.arg), replay = null;
+  if (S.mode === 'day') { // a recap is one fight: after it comes the next open recap, else the same one again
+    const nx = S.dayStars && openDays().find(pk => pk.id !== S.arg), same = S.game ? '⚔️ Nochmal kämpfen' : 'Nochmal', arg = S.arg;
+    if (nx) {
+      again = (S.game ? '⚔️ ' : '') + 'Nächste Tagesarbeit: ' + subjectOf(nx); againFn = () => startSession('day', nx.id);
+      if (bestDay < 3) replay = el('button', { class: 'btn-big', onclick: () => startSession('day', arg) }, same); // more stars here first
+    } else again = same;
+  }
+  add(box, el('button', { class: 'btn-pri btn-big', onclick: againFn }, again), el('p'), replay, replay ? el('p') : null, el('button', { class: 'btn-big', onclick: back }, 'Fertig'));
   return box;
 }
 function itemLabel(it) {
@@ -1039,18 +1361,33 @@ function withPin(fn) {
 function viewParent() {
   const p = profile(), box = el('div', null, topBack('Parents'));
   add(box, el('div', { class: 'row wrap' }, meta.profiles.map(pr => el('button', { class: pr.id === meta.active ? 'btn-pri btn-sm' : 'btn-sm', onclick: () => { meta.active = pr.id; saveMeta(); cur = null; go('parent'); } }, pr.emoji + ' ' + pr.name))));
+  add(box, el('div', { class: 'card row' }, el('div', { class: 'spacer' }, el('b', null, 'App version ' + VERSION), el('div', { class: 'small muted' }, 'After you upload a new version to GitHub, wait 1–2 minutes, then tap “Update now” on each phone.')),
+    el('button', { class: 'btn-pri btn-sm', onclick: e => updateNow(e.currentTarget) }, 'Update now')));
   // exams
   const exams = el('div', { class: 'card' }, el('h3', null, 'Packs and test dates'));
   if (!Object.keys(cur.packs).length) add(exams, el('p', { class: 'muted' }, 'No pack yet for ' + p.name + '.'));
-  for (const pack of Object.values(cur.packs)) {
+  const removeBtn = pack => el('button', { class: 'btn-sm btn-danger', onclick: () => { if (confirm(`Remove "${pack.title}" for ${p.name}? Progress for its items is kept in case you import it again.`)) { delete cur.packs[pack.id]; savePacks(); go('parent'); } } }, 'Remove');
+  const recaps = Object.values(cur.packs).filter(isDaily).sort((a, b) => b.daily.date.localeCompare(a.daily.date));
+  for (const pack of Object.values(cur.packs).filter(pk => !isDaily(pk))) {
     const d = examDateOf(pack) || '';
     const inp = el('input', { type: 'date', value: d, onchange: e => { cur.prog.exams[pack.id] = e.target.value || null; saveProg(); toast('Saved'); } });
     add(exams, el('div', { class: 'list-item' }, el('div', { class: 'spacer' }, el('b', null, pack.title), el('div', { class: 'small muted' }, `${pack.items.length} items · version ${pack.version || '–'}${pack.exam ? ' · ' + (pack.exam.title || 'test') : ''}`),
       pack.exam ? el('div', { class: 'row' }, el('span', { class: 'small' }, 'Test date:'), inp) : null),
-      el('button', { class: 'btn-sm btn-danger', onclick: () => { if (confirm(`Remove "${pack.title}" for ${p.name}? Progress for its items is kept in case you import it again.`)) { delete cur.packs[pack.id]; savePacks(); go('parent'); } } }, 'Remove')));
+      removeBtn(pack)));
   }
+  if (recaps.length) add(exams, el('details', { class: 'recaps' }, el('summary', null, `Daily recaps (${recaps.length}, newest ${fmtDate(recaps[0].daily.date)})`),
+    recaps.map(pk => el('div', { class: 'list-item' }, el('div', { class: 'spacer' }, el('b', null, fmtDate(pk.daily.date) + ' · ' + subjectOf(pk)),
+      el('div', { class: 'small muted' }, `${pk.daily.title || pk.title} · ${pk.items.length} items · ${cur.prog.dayStars[pk.id] ? '★'.repeat(cur.prog.dayStars[pk.id]) : 'not done yet'}`)), removeBtn(pk)))));
   add(exams, el('button', { class: 'btn-pri', onclick: () => go('import') }, 'Import pack'));
   add(box, exams);
+  // storage: localStorage holds all profiles' packs and progress (the graphics are in a separate cache)
+  const used = storageBytes(), cap = 5 * 1048576, pct = Math.min(100, Math.round(100 * used / cap));
+  const old = recaps.filter(pk => daysUntil(pk.daily.date) < -60);
+  add(box, el('div', { class: 'card' }, el('h3', null, 'Storage on this phone'),
+    el('div', { class: 'bar store' + (pct >= 70 ? ' full' : '') }, el('div', { style: `width:${Math.max(2, pct)}%` })),
+    el('p', { class: 'small' }, `${(used / 1048576).toFixed(1)} MB of about 5 MB used by the packs and progress of all profiles (the game graphics are stored separately).`),
+    pct >= 70 ? el('p', { class: 'small', style: 'color:var(--bad)' }, 'Getting full: archive old daily recaps or remove packs of past tests. Download a backup first.') : null,
+    old.length ? el('button', { class: 'btn-sm', onclick: () => { if (confirm(`Archive ${old.length} daily recaps older than 60 days for ${p.name}? Their questions and answers are removed; the timeline keeps date, title and stars.`)) { archiveDays(60); go('parent'); } } }, `Archive ${old.length} recaps older than 60 days`) : null));
   // activity
   const days = []; for (let i = 13; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); days.push(d); }
   const mins = days.map(d => Math.round((cur.prog.days[dayStr(d)] || 0) / 60)), max = Math.max(15, ...mins);
@@ -1119,8 +1456,20 @@ function viewParent() {
     el('button', { onclick: () => { const v = prompt('New PIN (digits, empty = no PIN)', ''); if (v === null) return; meta.pin = v.trim() || null; saveMeta(); toast(meta.pin ? 'PIN set' : 'PIN removed'); go('parent'); } }, meta.pin ? 'Change PIN' : 'Set PIN')));
   add(box, el('div', { class: 'card' }, el('h3', null, 'Backup'), el('p', { class: 'small muted' }, 'All profiles, packs and progress live only on this device. Download a backup now and then (and before changing phones).'),
     el('button', { onclick: downloadBackup }, 'Download backup'), ' ', el('button', { onclick: () => restoreBackup() }, 'Restore backup')));
-  add(box, el('p', { class: 'small muted center' }, 'Lernzeit ' + VERSION));
+  add(box, el('img', { class: 'logo small', src: 'icons/logo.png', alt: '' }), el('p', { class: 'small muted center' }, 'Lernzeit ' + VERSION));
   return box;
+}
+function storageBytes() { let n = 0; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); n += (k.length + (localStorage.getItem(k) || '').length) * 2; } return n; }
+/** old daily recaps leave only a line in the timeline: date, title, stars */
+function archiveDays(maxAge) {
+  const arch = cur.prog.dayArchive || (cur.prog.dayArchive = []);
+  for (const pk of Object.values(cur.packs)) if (isDaily(pk) && daysUntil(pk.daily.date) < -maxAge) {
+    arch.push({ id: pk.id, s: subjectOf(pk), d: pk.daily.date, t: pk.daily.title || pk.title, st: cur.prog.dayStars[pk.id] || 0 });
+    delete cur.packs[pk.id]; if (cur.prog.dayAt) delete cur.prog.dayAt[pk.id];
+    for (const k of Object.keys(cur.prog.items)) if (k.startsWith(pk.id + '/')) { cur.prog.rightArch = (cur.prog.rightArch || 0) + (cur.prog.items[k].right || 0); delete cur.prog.items[k]; }
+  }
+  cur.prog.dayArchive = arch.slice(-400);
+  savePacks(); saveProg();
 }
 function deleteProfile(pr) {
   if (!confirm(`Delete ${pr.name} with all packs and progress on this device?`)) return;
@@ -1167,28 +1516,46 @@ function viewImport() {
         } }, 'Install graphics'));
       return;
     }
-    const v = validatePack(p);
-    if (v.errs.length) { add(out, el('div', { class: 'fb wrong' }, el('div', { class: 'title' }, 'This pack has errors'), v.errs.map(x => el('div', { class: 'small' }, '• ' + x)), el('p', { class: 'small' }, 'Send these lines back to Claude and ask for a corrected pack.'))); return; }
-    normalizePack(p);
-    const counts = {}; for (const it of p.items) counts[it.type] = (counts[it.type] || 0) + 1;
+    // one pack, a list of packs, or a bundle { "format": "lernpack-bundle-1", "packs": [...] } (e.g. a day's recaps)
+    const list = Array.isArray(p) ? p : p && p.format === 'lernpack-bundle-1' && Array.isArray(p.packs) ? p.packs : [p];
+    if (!list.length) { add(out, el('div', { class: 'fb wrong' }, el('div', { class: 'title' }, 'The list is empty'))); return; }
+    const res = list.map(pk => ({ pk, v: validatePack(pk) })), bad = res.filter(r => r.v.errs.length);
+    if (bad.length) {
+      add(out, el('div', { class: 'fb wrong' }, el('div', { class: 'title' }, list.length === 1 ? 'This pack has errors' : `${bad.length} of ${list.length} packs have errors`),
+        bad.map(r => [list.length > 1 ? el('div', { class: 'small' }, el('b', null, (r.pk && (r.pk.title || r.pk.id)) || '?')) : null, r.v.errs.map(x => el('div', { class: 'small' }, '• ' + x))]),
+        el('p', { class: 'small' }, 'Send these lines back to Claude and ask for a corrected pack.')));
+      return;
+    }
+    const dup = list.map(pk => pk.id).find((id, i, a) => a.indexOf(id) !== i);
+    if (dup) { add(out, el('div', { class: 'fb wrong' }, el('div', { class: 'title' }, 'Two packs have the same id: ' + dup))); return; }
+    list.forEach(normalizePack);
+    const warns = [...new Set(res.flatMap(r => r.v.warns))];
     const checks = meta.profiles.map(pr => el('label', { class: 'list-item' }, el('input', { type: 'checkbox', value: pr.id, checked: pr.id === meta.active, style: 'width:auto' }), pr.emoji + ' ' + pr.name));
-    add(out, el('div', { class: 'fb right' }, el('div', { class: 'title' }, p.title),
-      el('div', { class: 'small' }, `${p.items.length} items: ` + Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(', ')),
-      el('div', { class: 'small' }, `${(p.topics || []).length} topics · subject ${p.subject || '–'} · language ${p.lang || '–'}${p.exam ? ' · test: ' + (p.exam.title || '') + ' ' + (p.exam.date || '(date open)') : ''}`),
-      v.warns.length ? el('details', { class: 'small' }, el('summary', null, v.warns.length + ' notes'), v.warns.map(x => el('div', null, '• ' + x))) : null),
+    let info;
+    if (list.length === 1) {
+      const one = list[0]; // the pack itself, also when it came as a list or bundle of one
+      const counts = {}; for (const it of one.items) counts[it.type] = (counts[it.type] || 0) + 1;
+      info = [el('div', { class: 'title' }, one.title),
+        el('div', { class: 'small' }, `${one.items.length} items: ` + Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(', ')),
+        el('div', { class: 'small' }, `${(one.topics || []).length} topics · subject ${one.subject || '–'} · language ${one.lang || '–'}${one.exam ? ' · test: ' + (one.exam.title || '') + ' ' + (one.exam.date || '(date open)') : ''}${isDaily(one) ? ' · daily recap ' + fmtDate(one.daily.date) : ''}`)];
+    } else info = [el('div', { class: 'title' }, `${list.length} packs`), list.map(pk => el('div', { class: 'small' }, `• ${isDaily(pk) ? 'Recap ' + fmtDate(pk.daily.date) + ' · ' : ''}${pk.subject || '–'} · ${pk.title} (${pk.items.length} items)`))];
+    add(out, el('div', { class: 'fb right' }, info, warns.length ? el('details', { class: 'small' }, el('summary', null, warns.length + ' notes'), warns.slice(0, 20).map(x => el('div', null, '• ' + x))) : null),
       el('p', null, 'Import for:'), ...checks, el('p'),
       el('button', { class: 'btn-pri btn-big', onclick: () => {
         const ids = checks.map(c => c.querySelector('input')).filter(i => i.checked).map(i => i.value);
         if (!ids.length) { toast('Choose at least one profile.'); return; }
         const notes = [];
         for (const pid of ids) {
-          const packs = store.get('lz.packs.' + pid, {}); const old = packs[p.id];
-          if (old) { const oldIds = new Set(old.items.map(i => i.id)); const nNew = p.items.filter(i => !oldIds.has(i.id)).length; notes.push(`updated (${nNew} new items, progress kept)`); }
-          packs[p.id] = p;
+          const packs = store.get('lz.packs.' + pid, {});
+          for (const pk of list) {
+            const old = packs[pk.id];
+            if (old) { const oldIds = new Set(old.items.map(i => i.id)); const nNew = pk.items.filter(i => !oldIds.has(i.id)).length; notes.push(`updated (${nNew} new items, progress kept)`); }
+            packs[pk.id] = pk;
+          }
           if (!store.set('lz.packs.' + pid, packs)) { cur = null; return; } // store.set shows the error; no success toast
         }
-        cur = null; toast('Imported ' + (notes[0] || '')); go('parent');
-      } }, 'Import'));
+        cur = null; toast(list.length > 1 ? `Imported ${list.length} packs` : 'Imported' + (notes[0] ? ': ' + notes[0] : '')); go('parent');
+      } }, list.length > 1 ? `Import ${list.length} packs` : 'Import'));
   }
   add(box, el('div', { class: 'card' }, el('p', { class: 'small muted' }, 'Choose the .json file Claude made, or paste its text.'),
     el('button', { class: 'btn-pri', onclick: () => file.click() }, 'Choose file'), file, el('p'), ta, el('p'), el('button', { onclick: () => check() }, 'Check pasted text')), out);
@@ -1218,12 +1585,65 @@ function restoreBackup() {
 
 /* ------------------------------------------------------------------ start */
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+let pendingReload = false; // a new version took over during a fight: reload when the child is back outside it
+/** views a reload must not cut off: a fight, an import, the end-of-fight summary (loot, stars, weekly cup) */
+function busyView() { return view === 'practice' || view === 'import' || view === 'summary'; }
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.register('sw.js').catch(() => {});
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && view !== 'practice' && view !== 'import') location.reload(); });
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!hadController) return; if (!busyView()) location.reload(); else pendingReload = true; });
+  // the app usually stays open in the background: look for a new version when it comes back (at most every 30 min)
+  let lastCheck = Date.now();
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible' || Date.now() - lastCheck < 30 * 60e3) return;
+    lastCheck = Date.now();
+    navigator.serviceWorker.getRegistration().then(r => r && r.update()).catch(() => {});
+  });
+}
+// the app stays open in the background for days: back on a new day, the screens with today's work are drawn again
+// (not in a fight, an import or the summary, and not under an open window)
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !shownDay || shownDay === dayStr()) return;
+  if (meta.profiles.length && ['home', 'subject', 'me'].includes(view) && $('#modal').classList.contains('hidden')) render();
+});
+/** parent button: fetch the newest version now instead of waiting for the next app start */
+async function updateNow(btn) {
+  if (!('serviceWorker' in navigator) || location.protocol === 'file:') { location.reload(); return; }
+  const reset = () => { btn.disabled = false; btn.textContent = 'Update now'; };
+  btn.disabled = true; btn.textContent = 'Checking …';
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!reg) { location.reload(); return; }
+    await reg.update();
+    const nw = reg.installing || reg.waiting;
+    if (!nw) { reset(); toast(`This is the newest version (${VERSION}). Just uploaded? GitHub needs 1–2 minutes – try again then.`, 6000); return; }
+    btn.textContent = 'Downloading …';
+    const st = await new Promise(res => {
+      if (nw.state === 'activated' || nw.state === 'redundant') { res(nw.state); return; }
+      nw.addEventListener('statechange', () => { if (nw.state === 'activated' || nw.state === 'redundant') res(nw.state); });
+      setTimeout(() => res(nw.state), 30000);
+    });
+    // a new version that could not install (e.g. a file missing on GitHub) must not look like a finished update
+    if (st === 'redundant') { reset(); toast('Update failed: the new version could not be installed. Are all files uploaded to GitHub?', 7000); return; }
+    // a child may have started a round while the download ran: the reload waits until the round is over
+    if (busyView()) { pendingReload = true; reset(); return; }
+    location.reload();
+  } catch (e) { reset(); toast('Could not check for an update (offline?): ' + (e.message || e), 6000); }
+}
+// say once after an update which version is running now (key outside "lz.", so backups do not carry it)
+// (1.1.0 wrote no key: an existing profile means an update, not a new install; a full storage must not stop the start)
+let versionNote = false;
+try {
+  const was = localStorage.getItem('lzv');
+  if (was !== VERSION) { versionNote = !!(was || meta.profiles.length); localStorage.setItem('lzv', VERSION); }
+} catch (e) { /* no note */ }
+/** the version note waits while another toast is showing (e.g. the weekly cup on the first home screen) */
+function showVersionNote(tries = 0) {
+  if (!$('#toast').classList.contains('hidden') && tries < 3) { setTimeout(() => showVersionNote(tries + 1), 4200); return; }
+  toast('Lernzeit ist jetzt Version ' + VERSION + ' ✨', 3500);
 }
 if ('speechSynthesis' in window) speechSynthesis.getVoices();
 if (meta.active && !meta.profiles.find(p => p.id === meta.active)) meta.active = meta.profiles[0] ? meta.profiles[0].id : null;
 history.replaceState({ v: 'home' }, '');
-G.loadAssets().catch(() => {}).then(render);
+// first screen once the graphics are loaded; the version note after it, so a toast of that screen comes first
+G.loadAssets().catch(() => {}).then(() => { try { render(); } finally { if (versionNote) setTimeout(showVersionNote, 600); } });

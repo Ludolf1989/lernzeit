@@ -234,8 +234,8 @@ mark { background: #ffe39b; padding: 0 3px; border-radius: 4px; }
 .tools .inv { min-height: 34px; padding: 4px 10px; font-size: .9rem; background: #fff; border: 2px solid var(--line); border-radius: 10px; }
 .tools .inv:disabled { opacity: .4; }
 .tools .dodge { background: var(--pri); border-color: var(--pri); color: #fff; font-weight: 700; }
-@media (max-height: 560px) { /* keyboard open or landscape: small stage that scrolls away with the task */
-  .stage { height: 126px; position: relative; }
+@media (max-height: 560px) { /* landscape, or the keyboard is just closing: smaller stage */
+  .stage { height: 126px; }
   .ftr.hero, .ftr.foe { --sh: 50%; }
   .ftr.foe.big { --sh: 62%; }
   .ftr.emo { font-size: 42px; bottom: 16px; }
@@ -243,8 +243,99 @@ mark { background: #ffe39b; padding: 0 3px; border-radius: 4px; }
   .hud .lvl { display: none; }
   .banner { font-size: 1.05rem; }
 }
+/* ---------- v1.2: keyboard open (html.kb, set in app.js): the stage is a slim bar with two faces,
+   the moves wait until the keyboard is gone and the stage is big again */
+html.fight { scroll-padding-top: 214px; }
+html.fight.kb { scroll-padding-top: 66px; }
+.hud .face { display: none; }
+html.kb .stage { height: 58px; }
+html.kb .arena { display: none; }
+html.kb .hud { bottom: 0; padding: 5px 8px; align-items: center; background: rgba(0,0,0,.55); }
+html.kb .hud .face { display: block; flex: none; width: 44px; height: 44px; border-radius: 50%; object-fit: cover; object-position: 50% 10%; background: rgba(255,255,255,.3); border: 2px solid #fff; }
+html.kb .hud .face.emo { display: grid; place-items: center; font-size: 26px; line-height: 1; }
+html.kb .hud .lvl { display: none; }
+html.kb .hud .armor { height: 11px; }
+html.kb .hud .hp { height: 10px; }
+.ftr.flee { animation: flee .7s ease-in forwards; }
+@keyframes flee { 30% { transform: translateX(-10px); } to { transform: translateX(140%); opacity: 0; } }
+.ftr.shoot { animation: shoot .65s ease-out; }
+@keyframes shoot { 15% { transform: translateX(-9px) rotate(-3deg); } 40% { transform: translateX(4px); } }
+.arrow { position: absolute; bottom: 40%; left: 24%; width: 52px; height: 4px; border-radius: 2px; background: linear-gradient(90deg, #f1f3f5 0 14%, #8b5a2b 14% 86%, #ced4da 86%); animation: arrow .29s linear forwards; }
+.arrow::after { content: ''; position: absolute; right: -9px; top: -5px; border-left: 11px solid #ced4da; border-top: 7px solid transparent; border-bottom: 7px solid transparent; }
+.arrow.big { height: 6px; box-shadow: 0 0 10px 3px #ffd23f; }
+@keyframes arrow { from { transform: translateX(0); } to { transform: translateX(calc(min(100vw, 560px) * .42)); } }
+.cloze input.flash { animation: gapflash .65s ease-out; }
+@keyframes gapflash { 30% { transform: scale(1.2); box-shadow: 0 0 0 4px rgba(255,210,63,.95); } }
+.footer .btn-pri.next { background: var(--acc); box-shadow: 0 3px 0 #c97a35; }
+/* ---------- v1.2: islands, daily recaps, profile, loot drops, VS splash */
+.island { display: block; flex: none; width: 64px; height: 64px; object-fit: contain; filter: drop-shadow(0 4px 3px rgba(0,0,0,.18)); animation: bob 4s ease-in-out infinite; }
+@keyframes bob { 50% { transform: translateY(-3px); } }
+.card.subject .island { width: 76px; height: 76px; margin: -8px -4px -8px -6px; }
+.island.mini { width: 40px; height: 40px; animation: none; }
+.ico.mini { font-size: 24px; width: 40px; text-align: center; }
+.isle-head { text-align: center; margin: -4px 0 0; }
+.island.big { width: min(60vw, 230px); height: auto; margin: 0 auto; }
+.daylist .day { width: 100%; display: flex; align-items: center; gap: 10px; text-align: left; font: inherit; color: var(--ink); background: transparent; border-radius: 0; border-bottom: 1px solid var(--line); padding: 10px 2px; min-height: 0; position: relative; }
+.daylist .day:last-of-type { border-bottom: 0; }
+.daylist .day b { font-weight: 650; }
+.day .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--line); flex: none; position: relative; z-index: 1; box-shadow: 0 0 0 3px var(--card); }
+.day.new .dot { background: var(--acc); }
+.day.half .dot { background: var(--part); }
+.day.done .dot { background: var(--good); }
+.timeline .day::before { content: ''; position: absolute; left: 7px; top: 0; bottom: 0; width: 2px; background: var(--line); }
+.day .go { font-size: 1.15rem; width: 26px; text-align: center; flex: none; }
+.day.arch { opacity: .6; }
+.stars { color: #f4b400; font-size: 1.05rem; letter-spacing: 1px; white-space: nowrap; }
+.stars i { font-style: normal; color: #d0d5dd; }
+.bigstars .stars { font-size: 2.6rem; }
+.avatar.pic { overflow: hidden; background: #dfeaf2; }
+.avatar img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 10%; display: block; } /* no face picture (old graphics pack): the head, not the belly */
+.me .avatar { width: 64px; height: 64px; font-size: 36px; flex: none; }
+.bar.xp { height: 12px; }
+.bar.xp > div { background: linear-gradient(90deg, #ffd23f, #f4a259); }
+.goals h3 { margin: 0; }
+.goals .goal { margin: 12px 0; }
+.goals .goal .bar { margin-top: 4px; }
+.goals .goal .bar > div { background: var(--pri); }
+.goals .goal.ok .bar > div { background: var(--good); }
+.cup img { width: 56px; height: 56px; object-fit: contain; flex: none; }
+.cup .big-emoji { font-size: 40px; }
+.recs .stat b { font-size: 1.05rem; }
+.shop .gems { font-size: 1.15rem; white-space: nowrap; }
+.bagi { display: inline-flex; align-items: center; gap: 3px; font-weight: 700; }
+.ii { width: 22px; height: 22px; object-fit: contain; vertical-align: middle; }
+.shop .bagi .ii { width: 40px; height: 40px; }
+.shop .bagi { min-width: 40px; font-size: 30px; justify-content: center; }
+.card.me-teaser { width: 100%; display: flex; gap: 12px; align-items: center; text-align: left; font: inherit; color: var(--ink); background: var(--card); }
+.me-teaser .bar { height: 6px; margin-top: 5px; }
+.go { color: var(--muted); font-size: 1.4rem; }
+.weekwin { background: #fff6d6; }
+.bar.store.full > div { background: var(--bad); }
+.recaps summary { cursor: pointer; padding: 8px 0; color: var(--pri); }
+.drop { position: absolute; right: 17%; bottom: 10px; z-index: 6; width: 58px; height: 58px; min-height: 0; padding: 0; border-radius: 50%; background: transparent; font-size: 38px; line-height: 1;
+  pointer-events: auto; animation: drop .7s cubic-bezier(.3, .7, .4, 1) both, glow 1.2s ease-in-out .7s infinite; }
+.drop img { width: 100%; height: 100%; object-fit: contain; filter: drop-shadow(0 0 6px rgba(255,230,120,.95)); }
+@keyframes drop { 0% { transform: translate(46px, -90px) scale(.3); opacity: 0; } 55% { transform: translate(6px, 0) scale(1.05); opacity: 1; } 75% { transform: translate(2px, -14px); } 100% { transform: none; } }
+@keyframes glow { 50% { transform: translateY(-5px) scale(1.08); } }
+.drop.got { animation: got .6s ease-in forwards; pointer-events: none; }
+@keyframes got { to { transform: translate(calc(-1 * min(55vw, 300px)), -100px) scale(.4); opacity: 0; } }
+.boom { position: absolute; right: 5%; bottom: 16%; width: 124px; animation: boomx .7s ease-out forwards; }
+@keyframes boomx { from { transform: scale(.3); opacity: 1; } 60% { opacity: 1; } to { transform: scale(1.4); opacity: 0; } }
+.meteor { position: absolute; right: 3%; top: -45%; width: 84px; animation: meteor .45s ease-in forwards; }
+@keyframes meteor { to { transform: translate(-40px, 190%) rotate(-25deg); } }
+.vsplash { position: absolute; inset: 0; z-index: 8; background: #222 center / cover no-repeat; animation: vsout .45s ease-in 1.5s forwards; pointer-events: none; }
+.vsplash .face { position: absolute; top: 50%; width: 92px; height: 92px; margin-top: -46px; border-radius: 50%; border: 4px solid #fff; background: rgba(255,255,255,.4); object-fit: cover; box-shadow: 0 4px 12px rgba(0,0,0,.45); }
+.vsplash .face.emo { display: grid; place-items: center; font-size: 52px; line-height: 1; }
+.vsplash .face:first-child { left: 7%; animation: vsl .4s ease-out .1s both; }
+.vsplash .face:last-child { right: 7%; animation: vsr .4s ease-out .1s both; }
+@keyframes vsl { from { transform: translateX(-170%) rotate(-30deg); } }
+@keyframes vsr { from { transform: translateX(170%) rotate(30deg); } }
+@keyframes vsout { to { opacity: 0; transform: scale(1.15); } }
+html.kb .vsplash { display: none; }
+.logo { display: block; width: min(56vw, 220px); margin: 8px auto 0; }
+.logo.small { width: 96px; opacity: .8; margin-top: 18px; }
 @media (prefers-reduced-motion: reduce) {
   /* jump straight to the end pose (K.O. still falls, enter still ends), no endless pulses */
-  .ftr { animation-duration: 1ms !important; animation-iteration-count: 1 !important; }
+  .ftr, .drop, .boom, .meteor, .vsplash, .vsplash .face, .island { animation-duration: 1ms !important; animation-iteration-count: 1 !important; }
   .stage.shake, .stage.danger, .armor.empty { animation: none; }
 }

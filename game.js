@@ -16,6 +16,18 @@ const G = (() => {
     zeit: { icon: '⏱️', name: 'Zeit-Stopp', tip: '+60 Sekunden Rüstung.' },
   };
   const MOVES = ['Blitzschlag', 'Wirbelwind', 'Donnerfaust', 'Drachensprung', 'Sternenkick', 'Feuerfaust', 'Kometen-Kick', 'Orkan-Hieb'];
+  // loot that a beaten grunt drops (picture from the graphics pack, emoji without it); w = how often
+  const LOOT = {
+    kristall: { icon: '💎', name: 'Kristalle', w: 50 },
+    heal: { icon: '💊', name: 'Heilpaket', inv: 'medi', w: 15 },
+    shield: { icon: '🛡️', name: 'Schild', w: 12 },
+    zeit: { icon: '⏱️', name: 'Zeit-Stopp', inv: 'zeit', w: 8 },
+    klee: { icon: '🃏', name: '50:50-Joker', inv: 'j5050', w: 8 },
+    stern: { icon: '⭐', name: 'Sternen-Bonus', w: 7 },
+  };
+  const DROP_P = 0.35;                                          // chance that a beaten grunt drops something
+  const INV_IMG = { medi: 'heal', zeit: 'zeit', j5050: 'klee' }; // bag items with a loot picture
+  const SHOP = [['medi', 8], ['zeit', 12], ['j5050', 12]];       // crystals per item in the shop (profile page)
   const FALLBACK = {
     heroes: { blitz: ['🦸', 'Blitz'], schatten: ['🥷', 'Schatten'], hammer: ['🧔', 'Hammer'] },
     grunts: [['👺', 'Straßen-Gauner'], ['🤖', 'Robo-Rüpel'], ['👻', 'Geister-Klau'], ['🦹', 'Masken-Mann'], ['👾', 'Pixel-Monster'], ['🧟', 'Schlurfi'], ['💀', 'Knochen-Kalle'], ['👹', 'Oger-Olli']],
@@ -58,6 +70,14 @@ const G = (() => {
   async function removeAssets() { store.del('lz.assets'); dropUrls(); if ('caches' in window) await caches.delete('lernzeit-assets'); }
   const src = p => (A && p && A.url[p]) || null;
   const fighter = id => (A && A.m.fighters && A.m.fighters[id]) || null;
+  /** the island pictures for the subject cards (empty without graphics) */
+  const islandList = () => ((A && A.m.islands) || []).filter(i => i && src(i.src)).map(i => ({ id: i.id, img: src(i.src) }));
+  const lootImg = k => (A && A.m.loot && A.m.loot[k] && src(A.m.loot[k].src)) || null;
+  const uiImg = k => (A && A.m.ui && A.m.ui[k] && src(A.m.ui[k].src)) || null;
+  /** small head picture of a fighter (avatar, slim fight bar) */
+  function faceSrc(id) { const f = fighter(id), fr = f && (f.frames.face || f.frames.portrait || f.frames.idle); return (fr && src(fr.src)) || null; }
+  /** bag item label: loot picture or emoji, then the count */
+  function invLabel(k, n) { const img = lootImg(INV_IMG[k]); return [img ? el('img', { class: 'ii', src: img, alt: '' }) : (FOOD[k] || JOKER[k]).icon, n]; }
 
   function heroList() {
     if (A && A.m.heroes) return A.m.heroes.filter(fighter).map(id => ({ id, name: fighter(id).name }));
@@ -80,7 +100,8 @@ const G = (() => {
     g.points = g.points || { log: [], paid: 0 };
     // lifetime total: the log is trimmed to the last 200 entries, so it cannot be the total
     if (g.points.earned == null) g.points.earned = g.points.log.reduce((a, l) => a + l.pts, 0);
-    for (const k of ['xp', 'bosses', 'levels', 'kos']) g[k] = g[k] || 0;
+    for (const k of ['xp', 'bosses', 'levels', 'kos', 'crystals', 'bestCombo']) g[k] = g[k] || 0;
+    g.weeks = g.weeks || {}; // week start (Monday) -> 1 when all weekly goals were reached
     g.moves = Math.max(1, g.moves || 1);
     return g;
   }
@@ -120,6 +141,7 @@ const G = (() => {
         win: () => [523, 659, 784, 1047, 1319].forEach((f, i) => tone(f, f * 1.01, 0.18, 'square', 0.08, i * 0.12)),
         boss: () => { tone(95, 55, 1.1, 'sawtooth', 0.16); tone(71, 48, 1.1, 'square', 0.08, 0.15); },
         loot: () => [784, 988, 1175].forEach((f, i) => tone(f, f, 0.1, 'triangle', 0.12, i * 0.07)),
+        drop: () => { tone(1320, 1760, 0.12, 'sine', 0.1); tone(1760, 2350, 0.1, 'sine', 0.07, 0.1); },
       }[kind] || (() => {}))();
     } catch (e) { /* no sound */ }
   }
@@ -166,7 +188,15 @@ const G = (() => {
       const unseen = all.filter(x => !x.item.more && !(x.rec && x.rec.seen) && x.item.type !== 'vocab');
       pool = (pool || []).concat(hard, shuffle(unseen));
     }
-    return pool.slice(0, 3).map(x => ({ key: x.key, boss: true }));
+    const out = pool.slice(0, 3).map(x => ({ key: x.key, boss: true }));
+    if (out.length < 3) { // a small recap with nothing else in its subject: its hardest questions come back as the boss
+      const w = { sentence: 4, fix: 4, cloze: 3, typed: 3, kasus: 2, dictation: 2, choice: 1 }, have = new Set(out.map(o => o.key));
+      const again = shuffle([...inQ].filter(k => !have.has(k)).map(entryByKey).filter(x => x && subjectFilter(x)))
+        .sort((a, b) => (w[b.item.type] || 1) - (w[a.item.type] || 1));
+      // replay: no second step up the boxes; a word is asked by typing one meaning
+      for (const x of again.slice(0, 3 - out.length)) out.push(Object.assign({ key: x.key, boss: true, replay: true }, x.item.type === 'vocab' ? { mode: 'one' } : {}));
+    }
+    return out;
   }
   function setup(Sx, subjectFilter) {
     const g = gs(), lvl = g.levels + 1;
@@ -179,13 +209,14 @@ const G = (() => {
       phase: 'grunts', start: Sx.queue.map(q => ({ key: q.key, mode: q.mode })), bossQ: boss, bossF, bossHp: 100,
       roster: pick(rosterOf('grunts'), 40), next: 0, foes: {}, foe: null,
       dodges: 3, armorTotal: budget(Sx.queue), armorLeft: 0, drain: 0, open: false,
-      xp: 0, pts: 0, loot: [], won: false, fled: false, capped: false, ko: false,
+      xp: 0, pts: 0, loot: [], found: [], won: false, fled: false, capped: false, ko: false,
     };
     Sx.game.armorLeft = Sx.game.armorLevel = Sx.game.armorTotal; // armorLevel: the grunt budget, for a restart after a boss K.O.
   }
   function restart(Sx) {
     const Gm = Sx.game;
     Sx.queue = Gm.start.map(q => Object.assign({}, q)); Sx.i = 0;
+    Sx.dn = 0; Sx.dr = 0; // a recap's stars count the run that reaches the end, not the K.O. run
     Object.assign(Gm, { hp: 100, shield: 0, streak: 0, combo: 0, phase: 'grunts', bossHp: 100, foes: {}, foe: null, dodges: 3, armorTotal: Gm.armorLevel, armorLeft: Gm.armorLevel, drain: 0, ko: false, open: false });
     Gm.kosHere++;
     const g = gs(); if (g.inv.medi < MAX_INV) { g.inv.medi++; Gm.consolation = true; }
@@ -195,7 +226,7 @@ const G = (() => {
   function toBoss(Sx) {
     const Gm = Sx.game;
     Gm.phase = 'boss';
-    Gm.shield = Gm.armorTotal ? Math.round(50 * Gm.armorLeft / Gm.armorTotal) : 20;
+    Gm.shield = Math.min(100, (Gm.shield || 0) + (Gm.armorTotal ? Math.round(50 * Gm.armorLeft / Gm.armorTotal) : 20)); // plus a shield from loot
     Gm.armorTotal = budget(Gm.bossQ); Gm.armorLeft = Gm.armorTotal; Gm.drain = 0;
     Gm.bossIntro = true;
     Sx.queue = Sx.queue.concat(Gm.bossQ.map(q => Object.assign({}, q)));
@@ -205,6 +236,8 @@ const G = (() => {
   /* ---------------------------------------------------------------- stage view */
   let tick = null, refs = null, gen = 0; // gen counts stages; delayed effects of an old stage are dropped
   function stopTick() { if (tick) clearInterval(tick); tick = null; }
+  /** the fight screen is closed: its timer stops and every delayed sound or effect of it is dropped */
+  function leave() { stopTick(); refs = null; gen++; }
   /** setTimeout for hit/K.O. effects: skipped when the next question (or a restart) built a new stage meanwhile */
   function laterFn(Sx) { const my = gen; return (f, ms) => setTimeout(() => { if (gen === my && Sx.game && refs) f(); }, ms); }
   function sprite(id, role, emoji) {
@@ -226,16 +259,21 @@ const G = (() => {
   function bar(cls, pct, extra) { return el('div', { class: 'hp ' + cls }, el('i', { style: `width:${Math.max(0, Math.min(100, pct))}%` }), extra || null); }
   function fmtT(ms) { const s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ':' + pad(s % 60); }
 
+  /** small round picture for the slim HUD while the keyboard is open */
+  function face(id, emoji) {
+    const s = faceSrc(id);
+    return s ? el('img', { class: 'face', src: s, alt: '' }) : el('span', { class: 'face emo' }, emoji || '❓');
+  }
   /** builds the stage for the current question. Returns the element. */
   function stage(Sx, entry, q) {
     const Gm = Sx.game, g = gs();
     gen++;
     const heroInfo = heroList().find(h => h.id === Gm.hero) || heroList()[0];
-    // enemy for this question
+    // enemy for this question (one that comes back keeps the health it had left)
     if (Gm.phase === 'grunts') {
       const known = Gm.foes[q.key];
       if (known) Gm.foe = Object.assign({}, known, { back: true });
-      else { const r = Gm.roster[Gm.next++ % Gm.roster.length]; Gm.foe = { id: r.id, name: r.name, emoji: r.emoji }; Gm.foes[q.key] = Object.assign({}, Gm.foe); }
+      else { const r = Gm.roster[Gm.next++ % Gm.roster.length]; Gm.foe = { id: r.id, name: r.name, emoji: r.emoji, hp: 100 }; Gm.foes[q.key] = Object.assign({}, Gm.foe); }
     }
     const foe = Gm.foe;
     const st = Gm.stage;
@@ -244,31 +282,47 @@ const G = (() => {
     const foeEl = sprite(foe.id, 'foe' + (foe.boss ? ' big' : ''), foe.emoji);
     const fx = el('div', { class: 'fx' });
     const banner = el('div', { class: 'banner' });
-    const heroBar = bar('me', Gm.hp, Gm.shield ? el('b', { style: `width:${Math.min(100, Gm.shield)}%` }) : null);
-    const foeBar = bar('foe', foe.boss ? Gm.bossHp : 100);
+    const heroBar = bar('me', Gm.hp, el('b', { style: `width:${Math.min(100, Gm.shield)}%` }));
+    const foeBar = bar('foe', foe.boss ? Gm.bossHp : (foe.hp != null ? foe.hp : 100));
     const armor = Gm.armorTotal ? el('div', { class: 'armor' }, el('i', { style: `width:${Math.round(100 * Gm.armorLeft / Gm.armorTotal)}%` }), el('span', null, '🛡 ' + fmtT(Gm.armorLeft))) : null;
     const left = Sx.queue.length - Sx.i;
     const tools = el('div', { class: 'tools' });
     const inv = g.inv;
-    for (const k of ['medi', 'burger', 'snack']) if (inv[k]) add(tools, el('button', { class: 'inv', title: FOOD[k].name, onclick: () => use(k) }, FOOD[k].icon + inv[k]));
-    for (const k of ['j5050', 'zeit']) if (inv[k]) add(tools, el('button', { class: 'inv', title: JOKER[k].name, onclick: () => use(k) }, JOKER[k].icon + inv[k]));
+    for (const k of ['medi', 'burger', 'snack', 'j5050', 'zeit']) if (inv[k]) add(tools, el('button', { class: 'inv', title: (FOOD[k] || JOKER[k]).name, onclick: () => use(k) }, invLabel(k, inv[k])));
     add(tools, el('span', { class: 'spacer' }));
     const dodgeBtn = Gm.phase === 'grunts' && Gm.dodges > 0 && left > 1 ? el('button', { class: 'inv dodge', onclick: () => dodge(Sx) }, '↷ Später (' + Gm.dodges + ')') : null;
     add(tools, dodgeBtn);
+    const arena = el('div', { class: 'arena' }, heroEl, foeEl, fx, banner);
     add(box,
       el('div', { class: 'hud' },
+        face(Gm.hero, heroInfo.emoji),
         el('div', { class: 'side' }, el('div', { class: 'nm' }, heroInfo.name, el('small', null, ' Lv ' + heroLevel(g.xp))), heroBar, armor),
         el('div', { class: 'vs' }, Gm.phase === 'boss' ? '👑' : 'VS'),
         el('div', { class: 'side r' }, el('div', { class: 'nm' }, foe.name), foeBar,
-          el('div', { class: 'small lvl' }, Gm.phase === 'boss' ? 'Endgegner' : `Gegner ${Math.min(Sx.i + 1, Gm.start.length)} · noch ${Math.max(0, left - 1)}`))),
-      el('div', { class: 'arena' }, heroEl, foeEl, fx, banner));
-    refs = { box, heroEl, foeEl, fx, banner, heroBar, foeBar, armor, tools, dodgeBtn };
-    if (foe.back) say('Er ist wieder da!', 'warn');
-    if (Gm.bossIntro) { Gm.bossIntro = false; say('BOSS!' + (Gm.shield ? `\nRestzeit = Schild +${Gm.shield} %` : ''), 'boss', 2200); setTimeout(() => sfx('boss'), 50); }
-    if (Gm.consolation) { Gm.consolation = false; say('Neuer Versuch! +1 💊', 'info', 1600); }
-    // slide in once; drop the class afterwards, or the entry replays after every attack animation
-    foeEl.classList.add('enter');
+          el('div', { class: 'small lvl' }, Gm.phase === 'boss' ? 'Endgegner' : `Gegner ${Math.min(Sx.i + 1, Gm.start.length)} · noch ${Math.max(0, left - 1)}`)),
+        face(foe.id, foe.emoji)),
+      arena);
+    refs = { box, arena, heroEl, foeEl, fx, banner, heroBar, foeBar, armor, tools, dodgeBtn };
+    // the enemy slides in once; drop the class afterwards, or the entry replays after every attack animation
+    const enter = () => foeEl.classList.add('enter');
     foeEl.addEventListener('animationend', e => { if (e.animationName === 'enter') foeEl.classList.remove('enter'); });
+    Gm.introMs = 650; Gm.introEnd = 0; // app.js focuses the answer field after the intro
+    if (foe.back) say('Er ist wieder da!', 'warn');
+    if (Gm.bossIntro) {
+      Gm.bossIntro = false;
+      const vs = uiImg('vs'), wait = vs ? 1500 : 50;
+      const bossIn = () => { if (refs && refs.box === box) { say('BOSS!' + (Gm.shield ? `\nRestzeit = Schild +${Gm.shield} %` : ''), 'boss', 2200); sfx('boss'); enter(); } };
+      if (vs) {
+        // comic "VS" splash: the two faces fly in, then the boss walks onto the stage (time and armour wait)
+        const sp = el('div', { class: 'vsplash', style: `background-image:url(${vs})` }, face(Gm.hero, heroInfo.emoji), face(foe.id, foe.emoji));
+        add(box, sp); setTimeout(() => { if (refs && refs.box === box) sfx('big'); }, 150); setTimeout(() => sp.remove(), wait + 450);
+        Gm.introMs = wait + 650; Gm.introEnd = Date.now() + wait;
+      }
+      setTimeout(bossIn, wait);
+    } else enter();
+    if (Gm.consolation) { Gm.consolation = false; say('Neuer Versuch! +1 💊', 'info', 1600); }
+    // loot the child did not tap last time: it is in the bag anyway, show what it was
+    if (Gm.uncollected) { const d = Gm.uncollected; Gm.uncollected = null; setTimeout(() => { if (refs && refs.box === box) { float(d.text, 'hero', 'good small'); sfx('loot'); } }, 450); }
     return [box, tools];
   }
   function say(text, cls, ms = 1100) {
@@ -300,7 +354,7 @@ const G = (() => {
   function onQuestion(Sx, ctx) {
     stopTick();
     const Gm = Sx.game;
-    Gm.qStart = Date.now(); Gm.par = par(ctx.entry, ctx.q);
+    Gm.qStart = Math.max(Date.now(), Gm.introEnd || 0); Gm.par = par(ctx.entry, ctx.q);
     if (ctx.study) { refs && refs.foeEl.classList.add('rest'); say('📖 Lernkarte – kein Kampf', 'info', 1400); if (refs && refs.dodgeBtn) refs.dodgeBtn.remove(); return; }
     if (refs && refs.tools) refs.tools.querySelectorAll('[title="' + JOKER.j5050.name + '"]').forEach(b => { b.disabled = ctx.entry.item.type !== 'choice' || Array.isArray(ctx.entry.item.answer); });
     Gm.open = true;
@@ -309,7 +363,7 @@ const G = (() => {
     tick = setInterval(() => {
       // at most 1 s per tick: phones pause timers in the background, that time must not cost armour or health
       const now = Date.now(), dt = Math.min(now - last, 1000); last = now;
-      if (!Gm.open || document.hidden || view !== 'practice') return;
+      if (!Gm.open || document.hidden || view !== 'practice' || now < (Gm.introEnd || 0)) return;
       if (Gm.armorLeft > 0) { Gm.armorLeft = Math.max(0, Gm.armorLeft - dt); if (Gm.armorLeft === 0) { say('Rüstung weg – beeil dich!', 'warn', 1800); buzz(80); } }
       else {
         Gm.drain += dt;
@@ -319,85 +373,180 @@ const G = (() => {
     }, 250);
   }
 
-  /** called with the result. Animates, updates health, returns { heroKo, bossWon } */
+  /** a move must be seen: close the soft keyboard first (while typing the stage is only a slim bar),
+      wait until the page is tall again and the fight picture is on screen */
+  function stageReady() {
+    return new Promise(res => {
+      const a = document.activeElement;
+      const typing = !!(a && a.matches && a.matches('#app input, #app textarea'));
+      if (typing) a.blur();
+      const show = () => {
+        document.documentElement.classList.remove('kb');
+        if (refs && refs.box) { const r = refs.box.getBoundingClientRect(); if (r.top < 0) window.scrollBy(0, r.top); }
+        res();
+      };
+      if (!(typing || kbClosing()) || window.innerHeight >= KB_H) { show(); return; }
+      const h0 = window.innerHeight, t0 = Date.now();
+      const iv = setInterval(() => { if (window.innerHeight > h0 + 80 || Date.now() - t0 > 700) { clearInterval(iv); setTimeout(show, 90); } }, 40);
+    });
+  }
+  function shot(big) { if (!refs) return; const n = el('div', { class: 'arrow' + (big ? ' big' : '') }); add(refs.fx, n); setTimeout(() => n.remove(), 450); }
+  /** explosion picture for big hits */
+  function boom() { const img = lootImg('boom'); if (!refs || !img) return; const n = el('img', { class: 'boom', src: img, alt: '' }); add(refs.fx, n); setTimeout(() => n.remove(), 700); }
+  function rollLoot() {
+    let r = Math.random() * Object.values(LOOT).reduce((a, l) => a + l.w, 0);
+    for (const [k, l] of Object.entries(LOOT)) { r -= l.w; if (r < 0) return k; }
+    return 'kristall';
+  }
+  /** puts a dropped item into the bag (crystals when the bag is full); returns the text to show */
+  function grant(k, Gm, g) { const t = grantOne(k, Gm, g); (Gm.found || (Gm.found = [])).push(t); return t; }
+  function grantOne(k, Gm, g) {
+    const L = LOOT[k];
+    if (k === 'kristall') { const n = 1 + Math.floor(Math.random() * 3); g.crystals += n; return `+${n} 💎`; }
+    if (k === 'shield') { Gm.shield = Math.min(100, Gm.shield + 15); return '+15 % Schild'; }
+    if (k === 'stern') { Gm.xp += 25; g.xp += 25; return '+25 ⭐ Erfahrung'; }
+    if (g.inv[L.inv] < MAX_INV) { g.inv[L.inv]++; return '+1 ' + L.name; }
+    g.crystals += 2; return 'Tasche voll: +2 💎';
+  }
+  /** the loot pops out of the beaten enemy; tapping it plays the pick-up (it is in the bag already) */
+  function dropLoot(Sx, d) {
+    if (!refs) return;
+    const img = lootImg(d.img || d.k);
+    const b = el('button', { class: 'drop', 'aria-label': 'Beute: ' + d.text }, img ? el('img', { src: img, alt: '' }) : LOOT[d.k].icon);
+    b.onclick = () => {
+      if (b.classList.contains('got')) return;
+      b.classList.add('got'); sfx('loot'); float(d.text, 'hero', 'good');
+      if (Sx.game && Sx.game.uncollected === d) Sx.game.uncollected = null;
+      setTimeout(() => b.remove(), 650); updateBars(Sx);
+    };
+    add(refs.arena, b); sfx('drop');
+  }
+
+  /** called with the result: health and points change at once, the moves play once the stage is on screen.
+      info.parts.list (cloze): one scene per gap, a right gap hits the enemy, a wrong gap hits the hero.
+      info.again: the question comes back later (otherwise a grunt that was not beaten runs away).
+      Returns { heroKo, bossWon }. */
   function onAnswer(Sx, ctx, result, info) {
     const Gm = Sx.game; stopTick(); Gm.open = false;
     if (refs && refs.dodgeBtn) refs.dodgeBtn.remove(); // "Später" only while the question is open
     const secs = (Date.now() - Gm.qStart) / 1000, fast = secs <= Gm.par * 0.5, ok = secs <= Gm.par;
     const parts = info.parts || { hit: result === 'right' ? 1 : result === 'partial' ? 0.5 : 0, total: 1 };
     const frac = result === 'right' ? 1 : Math.max(0, Math.min(1, parts.hit / Math.max(1, parts.total)));
-    const g = gs(), boss = Gm.phase === 'boss';
+    const g = gs(), boss = Gm.phase === 'boss', foe = Gm.foe;
     const out = { heroKo: false, bossWon: false };
     const later = laterFn(Sx);
-    const heroAttack = (big) => {
-      const hf = refs && refs.heroEl && refs.heroEl._f;
-      setFrame(refs && refs.heroEl, big && hf && hf.frames.special ? 'special' : 'attack');
-      anim(refs && refs.heroEl, big ? 'jump' : 'lunge', 650);
-      later(() => { burst('foe', big); setFrame(refs.foeEl, 'hurt'); anim(refs.foeEl, 'hit', 420); sfx(big ? 'big' : 'hit'); if (big) anim(refs.box, 'shake', 420); }, 230);
-      later(() => setFrame(refs.heroEl, 'idle'), 700);
-    };
-    const foeAttack = () => {
-      later(() => {
-        setFrame(refs.foeEl, 'attack'); anim(refs.foeEl, 'lunge-l', 650);
-        later(() => { burst('hero'); setFrame(refs.heroEl, 'hurt'); anim(refs.heroEl, 'hit', 420); sfx('hurt'); buzz(120); }, 230);
-        later(() => { setFrame(refs.foeEl, 'idle'); if (Gm.hp > 0) setFrame(refs.heroEl, 'idle'); }, 700);
-      }, frac > 0 ? 650 : 0);
-    };
-    if (frac > 0) {
-      const big = result === 'right' && (fast || Gm.combo + 1 >= 3);
-      heroAttack(big);
-      if (result === 'right') {
-        Gm.combo++; Gm.bestCombo = Math.max(Gm.bestCombo, Gm.combo);
-        const move = MOVES[(Gm.combo - 1) % Math.min(g.moves, MOVES.length)];
-        later(() => say(big ? '⚡ ' + move + '!' : (ok ? 'Volltreffer!' : 'Treffer!'), big ? 'special' : 'hit'), 250);
-        const x = 10 + (fast ? 5 : 0); Gm.xp += x; g.xp += x; // banked at once, so closing the app keeps it
-      } else later(() => say('Streifschlag!', 'hit'), 250);
-    }
-    if (boss) {
-      const per = 100 / Math.max(1, Gm.bossQ.length);
-      Gm.bossHp = Math.max(0, Gm.bossHp - per * frac);
-      if (Gm.bossHp < 0.5) Gm.bossHp = 0;
-      later(() => { refs.foeBar.firstChild.style.width = Gm.bossHp + '%'; }, 260);
-      if (frac) float(`-${Math.round(per * frac)}%`, 'foe', 'hit');
+    const big = result === 'right' && (fast || Gm.combo + 1 >= 3);
+    // enemy health this answer can take: the boss loses a share per question, a grunt all it has left
+    const foeHp0 = boss ? Gm.bossHp : (foe && foe.hp != null ? foe.hp : 100);
+    const pool = boss ? 100 / Math.max(1, Gm.bossQ.length) : foeHp0;
+    const list = parts.list && parts.list.length > 1 ? parts.list : null;
+    const scenes = [];
+    if (list) {
+      // a question costs the hero at most HIT in all, shared by its wrong gaps (5 gaps, 3 wrong: 3 hits of 5 %)
+      const n = list.length; let w = 0;
+      list.forEach((okGap, i) => {
+        if (okGap) scenes.push({ who: 'hero', take: pool / n, gap: i });
+        else { scenes.push({ who: 'foe', dmg: Math.round(HIT * (w + 1) / n) - Math.round(HIT * w / n), gap: i }); w++; }
+      });
+      if (big) scenes.filter(s => s.who === 'hero').slice(-1).forEach(s => { s.big = true; });
     } else {
-      later(() => { refs.foeBar.firstChild.style.width = Math.round(100 * (1 - frac)) + '%'; }, 260);
+      if (frac > 0) scenes.push({ who: 'hero', take: pool * frac, big });
+      if (result !== 'right') scenes.push({ who: 'foe', dmg: result === 'partial' ? Math.round(HIT * 0.6) : HIT });
     }
-    if (result !== 'right') {
-      Gm.combo = 0; Gm.streak = 0;
-      const dmg = result === 'partial' ? Math.round(HIT * 0.6) : HIT;
-      let left = dmg;
-      if (Gm.shield > 0) { const s = Math.min(Gm.shield, left); Gm.shield -= s; left -= s; }
-      Gm.hp = Math.max(0, Gm.hp - left);
-      foeAttack();
-      const t0 = frac > 0 ? 650 : 0;
-      later(() => { float(left ? `-${left}%` : 'Schild hält!', 'hero', 'bad'); updateBars(Sx); }, t0 + 260);
-      if (Gm.hp <= 0) {
-        out.heroKo = true; Gm.ko = true; g.kos++;
-        later(() => { setFrame(refs.heroEl, 'ko'); refs.heroEl.classList.add('down'); say('K.O.!', 'ko', 4000); sfx('ko'); }, t0 + 600);
-      } else if (!boss) later(() => say('Er kommt später wieder!', 'warn'), t0 + 700);
-    } else {
+    // apply them in order; nothing happens after a K.O.
+    let foeHp = foeHp0, koAt = -1;
+    scenes.forEach((s, i) => {
+      // nothing happens after a K.O. or once the boss is down (a later wrong gap must not knock out the winner)
+      if (koAt >= 0 || (boss && foeHp <= 0)) { s.skip = true; return; }
+      if (s.who === 'hero') { foeHp = Math.max(0, foeHp - s.take); if (foeHp < 0.5) foeHp = 0; s.foeHp = foeHp; }
+      else {
+        let left = s.dmg;
+        if (Gm.shield > 0) { const x = Math.min(Gm.shield, left); Gm.shield -= x; left -= x; }
+        Gm.hp = Math.max(0, Gm.hp - left); s.left = left; s.hp = Gm.hp; s.shield = Gm.shield;
+        if (Gm.hp <= 0) koAt = i;
+      }
+    });
+    if (boss) Gm.bossHp = foeHp;
+    let move = null, drop = null;
+    if (result === 'right') {
+      Gm.combo++; Gm.bestCombo = Math.max(Gm.bestCombo, Gm.combo); g.bestCombo = Math.max(g.bestCombo, Gm.combo); Gm.streak++;
+      move = MOVES[(Gm.combo - 1) % Math.min(g.moves, MOVES.length)];
+      const x = 10 + (fast ? 5 : 0); Gm.xp += x; g.xp += x; // banked at once, so closing the app keeps it
       if (!boss) {
         delete Gm.foes[ctx.q.key];
-        Gm.streak++;
-        later(() => { setFrame(refs.foeEl, 'ko'); refs.foeEl.classList.add('down'); float('K.O.', 'foe', 'ko'); }, 520);
-        if (Gm.streak % 3 === 0) {
-          if (g.inv.medi < MAX_INV) { g.inv.medi++; later(() => { say('3 in Folge! +1 💊 Heilpaket', 'loot', 1500); sfx('loot'); }, 900); }
-          else later(() => say('3 in Folge! (Tasche voll)', 'loot', 1300), 900);
-        }
-      } else Gm.streak++;
+        // a beaten grunt sometimes drops loot; 3 right in a row always drops a health pack
+        const three = Gm.streak % 3 === 0, k = three ? 'heal' : Math.random() < DROP_P ? rollLoot() : null;
+        if (k) { drop = { k, text: grant(k, Gm, g), three }; Gm.uncollected = drop; }
+      }
+    } else {
+      Gm.combo = 0; Gm.streak = 0;
+      if (!boss) { if (info.again && Gm.foes[ctx.q.key]) Gm.foes[ctx.q.key].hp = foeHp > 0 ? foeHp : 100; else delete Gm.foes[ctx.q.key]; }
     }
-    if (boss && Gm.bossHp <= 0 && !out.heroKo) { out.bossWon = true; winBoss(Sx, later); }
+    if (koAt >= 0) { out.heroKo = true; Gm.ko = true; g.kos++; }
+    if (boss && Gm.bossHp <= 0 && !out.heroKo) { out.bossWon = true; winBoss(Sx); }
     // after a K.O. or the boss win the bag waits for the next level
     if ((out.heroKo || out.bossWon) && refs) refs.tools.querySelectorAll('button').forEach(b => { b.disabled = true; });
-    later(() => updateBars(Sx), 300);
     saveProg();
+
+    // ---- the show
+    const heroF = fighter(Gm.hero), ranged = !!(heroF && heroF.ranged);
+    const flashGap = s => { const nd = s.gap != null && parts.nodes && parts.nodes[s.gap]; if (nd) anim(nd, 'flash', 650); };
+    const heroMove = s => {
+      flashGap(s);
+      setFrame(refs.heroEl, s.big && heroF && heroF.frames.special ? 'special' : 'attack');
+      if (ranged) { anim(refs.heroEl, 'shoot', 650); shot(s.big); } else anim(refs.heroEl, s.big ? 'jump' : 'lunge', 650);
+      later(() => {
+        burst('foe', s.big); setFrame(refs.foeEl, 'hurt'); anim(refs.foeEl, 'hit', 420); sfx(s.big ? 'big' : 'hit'); if (s.big) { anim(refs.box, 'shake', 420); boom(); }
+        refs.foeBar.firstChild.style.width = Math.round(s.foeHp) + '%';
+        if (boss || list) float('-' + Math.max(1, Math.round(s.take)) + '%', 'foe', 'hit');
+      }, ranged ? 290 : 230);
+      later(() => { setFrame(refs.heroEl, 'idle'); if (s.foeHp > 0) setFrame(refs.foeEl, 'idle'); }, 700);
+    };
+    const foeMove = s => {
+      flashGap(s);
+      setFrame(refs.foeEl, 'attack'); anim(refs.foeEl, 'lunge-l', 650);
+      later(() => {
+        burst('hero'); setFrame(refs.heroEl, 'hurt'); anim(refs.heroEl, 'hit', 420); sfx('hurt'); buzz(120);
+        float(s.left ? `-${s.left}%` : 'Schild hält!', 'hero', 'bad');
+        refs.heroBar.firstChild.style.width = s.hp + '%';
+        const sh = refs.heroBar.querySelector('b'); if (sh) sh.style.width = s.shield + '%';
+        refs.box.classList.toggle('danger', s.hp <= 25);
+      }, 230);
+      later(() => { setFrame(refs.foeEl, 'idle'); if (s.hp > 0) setFrame(refs.heroEl, 'idle'); }, 700);
+    };
+    const STEP = list ? 760 : 650;
+    stageReady().then(() => {
+      let t = 0, lastHero = -1, koT = -1;
+      scenes.forEach((s, i) => {
+        if (s.skip) return;
+        if (s.who === 'hero') { lastHero = t; later(() => heroMove(s), t); } else later(() => foeMove(s), t);
+        if (i === koAt) koT = t;
+        if (!list && s.who === 'hero') later(() => say(result === 'right' ? (s.big ? '⚡ ' + move + '!' : ok ? 'Volltreffer!' : 'Treffer!') : 'Streifschlag!', s.big ? 'special' : 'hit'), t + 250);
+        t += STEP;
+      });
+      const end = Math.max(0, t - STEP) + 700;
+      if (list && koAt < 0 && !out.bossWon) later(() => say(result === 'right' ? (big ? '⚡ ' + move + '!' : 'Alle Lücken – Volltreffer!') : `${parts.hit} von ${list.length} Lücken`, big ? 'special' : 'hit'), end - 200);
+      if (koT >= 0) later(() => { setFrame(refs.heroEl, 'ko'); refs.heroEl.classList.add('down'); say('K.O.!', 'ko', 4000); sfx('ko'); }, koT + 600);
+      else if (!boss && result === 'right') later(() => { setFrame(refs.foeEl, 'ko'); refs.foeEl.classList.add('down'); float('K.O.', 'foe', 'ko'); }, lastHero + 520);
+      else if (!boss) {
+        if (info.again) later(() => say('Er kommt später wieder!', 'warn'), end + (list ? 900 : 0));
+        else later(() => { refs.foeEl.classList.add('flee'); say('Er haut ab!', 'warn'); }, end + (list ? 900 : 0));
+      }
+      if (out.bossWon) {
+        const met = lootImg('meteor'); // a meteor finishes the boss
+        if (met) later(() => { const n = el('img', { class: 'meteor', src: met, alt: '' }); add(refs.fx, n); setTimeout(() => n.remove(), 520); }, end - 450);
+        later(() => { boom(); setFrame(refs.foeEl, 'ko'); refs.foeEl.classList.add('down'); say('BOSS BESIEGT!', 'loot', 3000); sfx('win'); }, end);
+        later(() => dropLoot(Sx, { k: 'kristall', img: 'muenzen', text: `+${Gm.bossGems} 💎` }), end + 800);
+      }
+      if (drop) { later(() => dropLoot(Sx, drop), lastHero + 850); if (drop.three) later(() => say('3 in Folge!', 'loot', 1300), lastHero + 1250); }
+      later(() => updateBars(Sx), end);
+    });
     return out;
   }
 
-  function winBoss(Sx, later) {
+  function winBoss(Sx) {
     const Gm = Sx.game, g = gs();
     Gm.won = true;
-    later(() => { setFrame(refs.foeEl, 'ko'); refs.foeEl.classList.add('down'); say('BOSS BESIEGT!', 'loot', 3000); sfx('win'); }, 650);
     Gm.xp += 70; g.xp += 70;
     // points for the chore app (Home Assistant), with a daily cap; what is left under the cap is still paid
     const st = settings(), pts = st.pts == null ? 10 : st.pts, cap = st.ptsDay == null ? 30 : st.ptsDay;
@@ -410,6 +559,8 @@ const G = (() => {
     const food = Math.random() < 0.5 ? 'burger' : 'snack';
     if (g.inv[food] < MAX_INV) { g.inv[food]++; Gm.loot.push(FOOD[food].icon + ' ' + FOOD[food].name + ` (+${FOOD[food].hp}% Leben)`); }
     if (Math.random() < 0.5) { const j = Math.random() < 0.5 ? 'j5050' : 'zeit'; if (g.inv[j] < MAX_INV) { g.inv[j]++; Gm.loot.push(JOKER[j].icon + ' ' + JOKER[j].name + ' – ' + JOKER[j].tip); } }
+    const gems = 5 + Math.floor(Math.random() * 6); g.crystals += gems; Gm.bossGems = gems;
+    Gm.loot.push(`💎 ${gems} Kristalle`);
     const m = Gm.bossF.name; g.medals[m] = (g.medals[m] || 0) + 1;
     Gm.loot.push('🏅 Medaille: ' + m + (g.medals[m] > 1 ? ` (×${g.medals[m]})` : ''));
     g.bosses++; g.levels++;
@@ -443,7 +594,14 @@ const G = (() => {
     }
     saveProg(); updateBars(S);
     const btn = refs && [...refs.tools.querySelectorAll('.inv')].find(b => b.title === (FOOD[k] || JOKER[k]).name);
-    if (btn) { if (g.inv[k]) btn.textContent = (FOOD[k] || JOKER[k]).icon + g.inv[k]; else btn.remove(); }
+    if (btn) { if (g.inv[k]) btn.replaceChildren(...invLabel(k, g.inv[k]).map(x => x.nodeType ? x : String(x))); else btn.remove(); }
+  }
+  /** shop on the profile page: crystals for bag items */
+  function buy(k) {
+    const g = gs(), item = SHOP.find(x => x[0] === k); if (!item) return false;
+    if (g.inv[k] >= MAX_INV) { toast(`Davon hast du schon ${MAX_INV} – mehr passt nicht in die Tasche.`); return false; }
+    if (g.crystals < item[1]) { toast(`Dafür brauchst du ${item[1]} 💎. Besiegte Gegner lassen Kristalle fallen!`); return false; }
+    g.crystals -= item[1]; g.inv[k]++; saveProg(); sfx('loot'); return true;
   }
   function dodge(Sx) {
     const Gm = Sx.game; if (!Gm || !Gm.open || Gm.ko || Gm.dodges <= 0 || Gm.phase !== 'grunts') return;
@@ -459,9 +617,10 @@ const G = (() => {
     const box = el('div', null, el('h2', null, 'Wähle deinen Kämpfer'), el('p', { class: 'small muted' }, 'Du kannst ihn später wechseln.'));
     const grid = el('div', { class: 'heroes' });
     for (const h of list) {
-      const f = fighter(h.id);
-      const pic = f && src(f.frames.idle.src) ? el('img', { src: src(f.frames.idle.src), alt: '' }) : el('div', { class: 'emo' }, h.emoji);
-      add(grid, el('button', { class: 'hero-card' + (g.hero === h.id ? ' sel' : ''), onclick: () => { g.hero = h.id; saveProg(); closeModal(); if (after) after(); } }, pic, el('b', null, h.name)));
+      const f = fighter(h.id), fr = f && (f.frames.portrait || f.frames.idle);
+      const pic = fr && src(fr.src) ? el('img', { src: src(fr.src), alt: '' }) : el('div', { class: 'emo' }, h.emoji);
+      add(grid, el('button', { class: 'hero-card' + (g.hero === h.id ? ' sel' : ''), onclick: () => { g.hero = h.id; saveProg(); closeModal(); if (after) after(h.id); } },
+        pic, el('b', null, h.name), f && f.ranged ? el('span', { class: 'small muted' }, '🏹 Fernkampf') : null));
     }
     add(box, grid);
     modal(box);
@@ -476,7 +635,8 @@ const G = (() => {
       if (Gm.capped) add(box, el('p', { class: 'small muted' }, 'Punkte-Limit für heute erreicht – morgen gibt es wieder Punkte. Beute bekommst du trotzdem!'));
       add(box, el('ul', null, Gm.loot.map(l => el('li', null, l))));
     } else add(box, el('h2', null, Gm.ko ? 'K.O. – das nächste Mal klappt es!' : Gm.fled ? 'Der Boss ist entkommen – beim nächsten Mal!' : 'Level beendet'));
-    add(box, el('p', { class: 'small' }, `⭐ +${Gm.xp} Erfahrung · Held Level ${heroLevel(g.xp)} · beste Combo ${Gm.bestCombo}`));
+    if (Gm.found && Gm.found.length) add(box, el('p', { class: 'small' }, '🎁 Gefunden: ' + Gm.found.join(' · ')));
+    add(box, el('p', { class: 'small' }, `⭐ +${Gm.xp} Erfahrung · Held Level ${heroLevel(g.xp)} · beste Combo ${Gm.bestCombo} · ${g.crystals} 💎`));
     const open = pointsOpen();
     if (open > 0) add(box, el('p', { class: 'small muted' }, `Gesammelte Punkte: ${open} 🪙 – Mama oder Papa tragen sie ein.`));
     return box;
@@ -484,18 +644,20 @@ const G = (() => {
   function koActions(Sx) {
     const Gm = Sx.game;
     const out = [primaryBtn('Nochmal von vorn', () => { restart(Sx); render(); })];
-    if (Gm.kosHere >= 1) out.unshift(el('button', { onclick: () => { Sx.game = null; Sx.i++; render(); } }, 'Ruhig weiter'));
+    // finish the level calmly: the record keeps the lost fight, so it never counts as a calm round or a boss (weekly goal)
+    if (Gm.kosHere >= 1) out.unshift(el('button', { onclick: () => { Sx.lostGame = { level: Gm.level, won: false, ko: Gm.kosHere + 1 }; Sx.game = null; Sx.i++; render(); } }, 'Ruhig weiter'));
     return out;
   }
   function trophyCard() {
     const g = gs(), m = Object.entries(g.medals);
-    const inv = Object.entries(g.inv).filter(([k, n]) => n > 0).map(([k, n]) => (FOOD[k] || JOKER[k]).icon + ' ' + n);
+    const inv = Object.entries(g.inv).filter(([k, n]) => n > 0).map(([k, n]) => el('span', { class: 'bagi', title: (FOOD[k] || JOKER[k]).name }, invLabel(k, n)));
     return el('div', { class: 'card trophies' },
-      el('div', { class: 'row' }, el('b', { class: 'spacer' }, '🏆 Trophäen'), el('span', { class: 'small muted' }, `Held Level ${heroLevel(g.xp)} · ${g.bosses} ${g.bosses === 1 ? 'Boss' : 'Bosse'}`)),
+      el('div', { class: 'row' }, el('b', { class: 'spacer' }, '🏆 Trophäen'), el('span', { class: 'small muted' }, `${g.bosses} ${g.bosses === 1 ? 'Boss' : 'Bosse'} besiegt`)),
       m.length ? el('div', { class: 'medals' }, m.map(([n, c]) => el('span', { class: 'pill good' }, '🏅 ' + n + (c > 1 ? ' ×' + c : '')))) : el('p', { class: 'small muted' }, 'Besiege Bosse, um Medaillen zu sammeln.'),
-      inv.length ? el('p', { class: 'small' }, 'Tasche: ' + inv.join('  ')) : null,
+      inv.length ? el('div', { class: 'row wrap small' }, 'Tasche:', inv) : null,
       el('p', { class: 'small muted' }, 'Spezialangriffe: ' + MOVES.slice(0, g.moves).join(', ')));
   }
 
-  return { loadAssets, installAssets, removeAssets, hasAssets: () => !!A, assetInfo: () => A && A.m, gs, setup, restart, canBoss, toBoss, stage, onQuestion, onAnswer, stopTick, heroPicker, heroList, summaryBlock, koActions, trophyCard, pointsOpen, pointsToday, sfx, muted, heroLevel, MOVES };
+  return { loadAssets, installAssets, removeAssets, hasAssets: () => !!A, assetInfo: () => A && A.m, gs, setup, restart, canBoss, toBoss, stage, onQuestion, onAnswer, stopTick, leave, heroPicker, heroList, summaryBlock, koActions, trophyCard, pointsOpen, pointsToday, sfx, muted, heroLevel, MOVES,
+    islandList, lootImg, faceSrc, invLabel, buy, SHOP, FOOD, JOKER, MAX_INV };
 })();
