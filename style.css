@@ -342,3 +342,36 @@ html.kb .hud .face { width: 40px; height: 40px; }
   .island, .vsplash.v2, .vsp, .vsx, img.unlock { animation-duration: 1ms !important; animation-iteration-count: 1 !important; }
   .stage.shake, .stage.danger, .coint.low { animation: none; }
 }
+
+/* ---- maths (2.1): stacked fractions, the number field with its key row, number line, figures, order tiles */
+.fr { display: inline-flex; flex-direction: column; align-items: center; vertical-align: middle; line-height: 1.05; font-size: .92em; margin: 0 .12em; }
+.fr .fn { border-bottom: 1.5px solid currentColor; padding: 0 .18em; }
+.fr .fd { padding: 0 .18em; }
+.mx { white-space: nowrap; }
+.numrow { display: flex; align-items: center; gap: 8px; }
+.numrow input { flex: 1; font-size: 1.35rem; text-align: center; }
+.numrow .unit { font-size: 1.2rem; font-weight: 600; min-width: 1.5em; }
+.numkeys { display: flex; gap: 8px; margin-top: 8px; }
+.nkey { flex: 1; min-height: 46px; font-size: 1.3rem; font-weight: 700; background: var(--tile); border: 2px solid var(--line); border-radius: 12px; }
+.nkey:active { background: var(--line); }
+.nlbox { margin: 6px -6px 4px; }
+svg.nl { width: 100%; height: auto; display: block; touch-action: manipulation; cursor: pointer; user-select: none; }
+.nl .ax, .nl .tk { stroke: var(--ink); stroke-width: 2; }
+.nl .ah { fill: var(--ink); }
+.nl .lbl text { font-size: 22px; fill: var(--ink); }
+.nl .fl { stroke: var(--ink); stroke-width: 1.5; }
+.nl .mark { fill: var(--bad); }
+.nl .pick { fill: var(--pri); stroke: #fff; stroke-width: 2; }
+.nl .pick.right { fill: var(--good); }
+.nl .pick.wrong { fill: var(--bad); }
+.row.nudge { align-items: center; gap: 10px; margin-top: 6px; }
+.row.nudge .btn-sm { min-width: 52px; min-height: 46px; font-size: 1.2rem; }
+.row.nudge .spacer { flex: 1; text-align: center; }
+svg.fig { display: block; max-width: 260px; max-height: 200px; margin: 8px auto; }
+.fig rect, .fig path { stroke: var(--ink); stroke-width: 1.5; fill: #fff; }
+.fig .on { fill: var(--acc); }
+.tile.ok { border-color: var(--good); background: var(--good-bg); }
+.tile.no { border-color: var(--bad); background: var(--bad-bg); }
+.nltarget { font-size: 1.25rem; margin: 2px 0 4px; }
+.nltarget b { font-size: 1.45rem; }
+.tile.ok:disabled, .tile.no:disabled { opacity: 1; }

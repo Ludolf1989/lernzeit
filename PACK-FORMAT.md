@@ -17,6 +17,7 @@ Re-importing a pack with the same `id` replaces its content and keeps progress f
 | `lang` | no | Language of the answers: `la`, `de` or `en`. Default `de`. |
 | `spelling` | no | `lenient` (default): case and umlaut slips count as right with a note. `strict`: they count as wrong (use for spelling and dictation). |
 | `source` | no | Where the material comes from (book, pages). |
+| `math` | no | Version 2.1: `true` draws fractions in texts stacked (`3/4`, mixed numbers `2 3/4`). On by default when `subject` starts with "Mathe"; `false` turns it off. Numbers after `S.`, `Seite` or `Nr.` stay flat (`S. 6/7`); write other ranges as `6–7`. |
 | `exam` | no | `{ "title", "date": "YYYY-MM-DD" or null, "chapters": [7, 11], "topics": ["…"] }`. While the test is ahead, items from these chapters or topics come first and the home screen counts down. The parent can set or change the date in the app. |
 | `daily` | no | `{ "date": "YYYY-MM-DD", "title": "…" }` makes the pack a **daily recap** (see below). A daily recap has no `exam`. |
 | `equivalents` | no | Groups of words that count as the same in German answers, e.g. `[["Julia","Iulia"],["Forum","Marktplatz"]]`. One word per entry. |
@@ -30,7 +31,7 @@ Re-importing a pack with the same `id` replaces its content and keeps progress f
 | Field | Meaning |
 |---|---|
 | `id` | Required, unique in the pack. |
-| `type` | Required: `vocab`, `typed`, `choice`, `kasus`, `cloze`, `fix`, `sentence`, `dictation`. |
+| `type` | Required: `vocab`, `typed`, `choice`, `kasus`, `cloze`, `fix`, `sentence`, `dictation`, and from version 2.1 `num`, `order`, `numline`. |
 | `topics` | List of topic ids. Drives the topic list, the weak-topic logic and the "📖 Regel" button. |
 | `chapter` | List of chapter numbers, e.g. `[12]`. |
 | `page` | Book page, shown as "Buch S. 172". |
@@ -76,6 +77,35 @@ New sentences are built from word tiles; from the 2nd repetition they are typed.
 
 ### `dictation`: listen and write
 `say` (the text the phone reads aloud), `answers`, optional `lang` (default pack language), `strict` (default `true`). Needs a German voice on the phone (Android: Settings → Text-to-speech).
+
+### `num`: type a number (version 2.1)
+`prompt`, `answer` (the number as the child should see it: `"−3"`, `"3/4"`, `"−1 3/4"`, `"0,75"`, `"15 %"`), optional `context`, `figure`, `unit` (shown after the field, e.g. `"kg"`; the answer is the number only), `form`, `traps`, `between`.
+
+The app reads the child's number with dot or comma, `−` or `-`, brackets (`(−3)`, `(−3)/4`), `3/4`, `1 3/4` (whole number, space, fraction), `15 %` and `33 1/3 %`, and compares the **value** exactly. Big numbers may be typed `12000`, `12 000` or the German way `12.000` (counted as twelve thousand when that is the answer). In the pack, write decimals with a comma and big numbers with a space: `"3,058"`, `"12 000"` (a single dot like `"12.000"` is rejected as ambiguous). A row of keys under the field gives − / , space and %. `form` says which written form counts as fully right:
+
+| `form` | Fully right | Right value, other form |
+|---|---|---|
+| `any` (default) | any equal value: 3/4 = 0,75 = 75 % = 6/8 | – |
+| `int` | a whole number | half right |
+| `dec` | a decimal (or a whole number) | half right |
+| `pct` | a percent; the field shows "%" after it, so `"15"` means 15 % | – |
+| `frac` | a fully reduced fraction (a whole number may stay whole) | half right ("noch nicht vollständig gekürzt") |
+| `improper` | a fully reduced improper fraction | half right |
+| `mixed` | a fully reduced mixed number (below 1: a reduced fraction) | half right |
+| `exact` | exactly the fraction in `answer` (same numerator and denominator), e.g. "Erweitere 3/4 mit 7" → `21/28` | wrong, with the reason |
+
+`answer` may be a list of equally right answers (also with `exact`, e.g. `["5/4", "1 1/4"]`). `traps`: a list `[{ "answer": "64", "msg": "…", "fehler": ["potenz-minus"] }]` = typical wrong answers with a targeted message and mistake types (`fehler` is a list). Without a matching trap the app still says "Achte auf das Vorzeichen!" when only the sign is wrong, "Achte auf das Prozentzeichen!" when only the % is missing or extra, "Das ist nur der Zähler" when only the numerator of a fraction answer was typed, and points at the place value when only the comma or the zeros are wrong (for answers written as whole numbers or decimals). A mixed number whose fraction part still holds a whole (`2 7/5`) is half right with its own message. `between`: `["1/11", "1/9"]` = any number strictly between the two counts; `answer` is then required as one example. With `form: "pct"` the bounds, like the answer, may be written without "%".
+
+### `order`: put numbers in order (version 2.1)
+`seq` = 3–8 numbers **in the right order** (rising or falling), all different in value, optional `prompt`. The default prompt follows the direction of `seq`: "… Beginne mit der kleinsten Zahl." or "… mit der größten Zahl.". Entries the app cannot read as one number (terms like `2³`) need a `prompt` that says the direction. The child taps them in order. Right order = right; one pair of neighbours swapped = half right.
+
+### `numline`: number line (version 2.1)
+`min`, `max`, `step` (strings like `"−2"`, `"1/3"`, `"0,1"`; at most 40 steps), `labels` (required: at least two values on different ticks, printed under them: the scale the child reads), `mode`:
+- `read`: a red arrow points at `mark`; the child types the value. Give `answer` (= `mark`) and optional `form`, `traps` as for `num`.
+- `place`: the child taps the tick of `target` (◀ ▶ move the point one tick). `target` must be on a tick. Write the number in `prompt` ("Tippe auf die Stelle, an der −5/4 liegt.") or ask to work it out ("Berechne … und tippe das Ergebnis an."); only without a `prompt` does the app show "Gesucht: …" itself.
+
+### `figure` (on `num`, `choice` and `typed`, version 2.1)
+`{ "kind": "grid", "rows": 3, "cols": 8, "shaded": [0, 5, 9] }` (cells counted row by row from the top left) or `{ "kind": "circle", "parts": 12, "shaded": [0, 1, 2] }` (sectors clockwise from 12 o'clock). For "Welcher Anteil ist gefärbt?" and pictures of Erweitern and Kürzen.
 
 ## Daily recaps (`daily`)
 A daily recap is a small pack about what one child did in school on one day in one subject, made from photos of that day's exercise book, worksheet or board. It tests the day's work, so 8–15 items is plenty.

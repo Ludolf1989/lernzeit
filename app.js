@@ -1,6 +1,6 @@
 /* Lernzeit – practice what school asks for. Personal use, no tracking, data stays on the device. */
 'use strict';
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
 
 /* ------------------------------------------------------------------ helpers */
 const $ = (s, r = document) => r.querySelector(s);
@@ -166,7 +166,7 @@ function markMeanings(input, meanings, mode) {
 }
 
 /* ------------------------------------------------------------------ packs */
-const TYPES = ['vocab', 'typed', 'choice', 'kasus', 'cloze', 'fix', 'sentence', 'dictation'];
+const TYPES = ['vocab', 'typed', 'choice', 'kasus', 'cloze', 'fix', 'sentence', 'dictation', 'num', 'order', 'numline'];
 const KASUS = ['Nominativ', 'Genitiv', 'Dativ', 'Akkusativ', 'Ablativ', 'Vokativ'];
 function validatePack(p) {
   const errs = [], warns = [];
@@ -209,6 +209,7 @@ function validatePack(p) {
       case 'sentence': need(it, 'latin/from oder prompt', it.latin || it.from || it.prompt); need(it, 'answers', arr(it.answers)); break;
       case 'dictation': need(it, 'say', it.say); need(it, 'answers', arr(it.answers)); break;
     }
+    errs.push(...MX.validate(it)); // maths (2.1): num, order, numline, and "figure" (drawn on num, choice and typed)
     if (it.time != null && !(typeof it.time === 'number' ? it.time >= 5 && it.time <= 240 : it.time && typeof it.time === 'object' && Object.values(it.time).every(v => typeof v === 'number' && v >= 5 && v <= 240)))
       errs.push(`Item ${it.id}: "time" muss Sekunden sein (5–240) oder { "Form": Sekunden }.`);
     if (it.dir != null && !(typeof it.dir === 'string' && /^[a-z]{2}-[a-z]{2}$/.test(it.dir))) errs.push(`Item ${it.id}: "dir" muss z. B. "de-la" sein.`);
@@ -482,31 +483,37 @@ function modal(content) {
 function closeModal() { $('#modal').classList.add('hidden'); $('#modal').innerHTML = ''; }
 
 /* ------------------------------------------------------------------ mini markdown (no HTML injection) */
-function inline(text) { const parts = String(text).split('**'); return parts.map((p, i) => (i % 2 ? el('strong', null, p) : p)); }
-function md(src) {
+/** maths packs (2.1): fractions in texts are drawn stacked. Subject "Mathe…" or "math": true ("math": false turns it off) */
+function mathOn(pack) { return !!pack && (pack.math === true || (pack.math !== false && /^mathe/i.test(pack.subject || ''))); }
+function txt(pack, s) { return mathOn(pack) ? MX.text(s) : s; }
+function inline(text, math) { const parts = String(text).split('**'); const t = s => (math ? MX.text(s) : s); return parts.map((p, i) => (i % 2 ? el('strong', null, t(p)) : t(p))); }
+/** simple markdown of rule sheets; math: fractions drawn stacked (maths packs) */
+function md(src, math) {
+  const il = s => inline(s, math);
   const root = el('div', { class: 'sheet' }); let list = null, table = null, olist = null;
   const flush = () => { list = null; table = null; olist = null; };
   for (const raw of String(src).split('\n')) {
     const line = raw.trimEnd();
     if (!line.trim()) { flush(); continue; }
-    if (line.startsWith('## ')) { flush(); add(root, el('h3', null, inline(line.slice(3)))); continue; }
+    if (line.startsWith('## ')) { flush(); add(root, el('h3', null, il(line.slice(3)))); continue; }
     if (/^\|/.test(line)) {
       if (/^\|[\s|:-]+\|?$/.test(line)) continue;
       const cells = line.replace(/^\||\|$/g, '').split('|').map(c => c.trim());
-      if (!table) { table = el('table'); add(root, table); add(table, el('tr', null, cells.map(c => el('th', null, inline(c))))); }
-      else add(table, el('tr', null, cells.map(c => el('td', null, inline(c)))));
+      if (!table) { table = el('table'); add(root, table); add(table, el('tr', null, cells.map(c => el('th', null, il(c))))); }
+      else add(table, el('tr', null, cells.map(c => el('td', null, il(c)))));
       continue;
     }
-    if (line.startsWith('- ')) { if (!list) { flush(); list = el('ul'); add(root, list); } add(list, el('li', null, inline(line.slice(2)))); continue; }
-    if (/^\d+\. /.test(line)) { if (!olist) { flush(); olist = el('ol'); add(root, olist); } add(olist, el('li', null, inline(line.replace(/^\d+\. /, '')))); continue; }
-    flush(); add(root, el('p', null, inline(line)));
+    if (line.startsWith('- ')) { if (!list) { flush(); list = el('ul'); add(root, list); } add(list, el('li', null, il(line.slice(2)))); continue; }
+    if (/^\d+\. /.test(line)) { if (!olist) { flush(); olist = el('ol'); add(root, olist); } add(olist, el('li', null, il(line.replace(/^\d+\. /, '')))); continue; }
+    flush(); add(root, el('p', null, il(line)));
   }
   return root;
 }
 function showSheet(tid, pk) {
   const t = topicObj(tid, pk);
+  const mp = pk || Object.values(cur.packs).find(p => (p.topics || []).some(x => x.id === tid));
   const body = el('div', null, el('h2', null, t ? t.title : tid));
-  if (t && t.sheet) add(body, md(t.sheet));
+  if (t && t.sheet) add(body, md(t.sheet, mathOn(mp)));
   const vocab = allEntries().filter(x => x.item.type === 'vocab' && (!pk || x.pack === pk) && x.item.topics.includes(tid));
   if (vocab.length) {
     add(body, el('h3', null, 'Wortliste'));
@@ -834,7 +841,7 @@ function viewSubject() {
 function showFehler(subj, t) {
   const f = t.f || {};
   const body = el('div', null, el('h2', null, f.title || t.id));
-  if (f.rule) add(body, md(f.rule));
+  if (f.rule) add(body, md(f.rule, mathOn({ subject: subj })));
   if (f.examples && f.examples.length) add(body, el('p', { class: 'small muted' }, t.tests ? 'Beispiele aus deinen Tests:' : 'Beispiele:'),
     el('div', { class: 'ex' }, f.examples.slice(0, 3).map(x => typeof x === 'string' ? el('div', null, '• ' + x) : el('div', null, el('s', { class: 'muted' }, x.wrong), ' → ', el('b', null, x.right)))));
   add(body, el('p', { class: 'small muted' }, [t.open ? `${t.open}× gerade offen` : null, t.tests ? `${t.tests}× in echten Tests` : null].filter(Boolean).join(' · ')));
@@ -995,12 +1002,12 @@ function helperTap(ctx) {
   const { item, pack } = ctx.entry, nodes = [];
   const sheetTopic = item.topics.find(t => { const o = topicObj(t, pack); return o && o.sheet; });
   if (!ctx.answered) {
-    if (item.hint) { ctx.hinted = true; nodes.push(el('p', null, '💡 ', item.hint)); }
+    if (item.hint) { ctx.hinted = true; nodes.push(el('p', null, '💡 ', txt(pack, item.hint))); }
     else nodes.push(el('p', null, 'Lies die Aufgabe ganz genau – du schaffst das!'));
   } else {
-    if (item.explain) nodes.push(el('p', null, item.explain));
+    if (item.explain) nodes.push(el('p', null, txt(pack, item.explain)));
     const fe = ctx.result === 'right' ? [] : (ctx.fe && ctx.fe.length ? ctx.fe : item.fehler || []);
-    for (const id of [...new Set(fe)]) { const f = fehlerartObj(id); if (f.rule) nodes.push(el('h4', null, f.title || id), md(f.rule)); }
+    for (const id of [...new Set(fe)]) { const f = fehlerartObj(id); if (f.rule) nodes.push(el('h4', null, f.title || id), md(f.rule, mathOn(pack))); }
     if (!nodes.length) nodes.push(el('p', null, ctx.result === 'right' ? 'Richtig – stark gemacht!' : 'Schau dir die richtige Lösung genau an. Beim nächsten Mal klappt es!'));
   }
   if (sheetTopic) nodes.push(el('p'), el('button', { class: 'btn-sm', onclick: () => { closeModal(); showSheet(sheetTopic, pack); } }, '📖 Ganze Regel'));
@@ -1031,7 +1038,7 @@ function hintBtn(ctx) {
   return el('button', { onclick: () => helperTap(ctx) }, '💡 Tipp');
 }
 function kindLabel(item, pack) {
-  const k = item.kind || { vocab: 'Wortschatz', typed: 'Aufgabe', choice: Array.isArray(item.answer) ? 'Mehrfachauswahl' : 'Auswahl', kasus: 'Kasus und Numerus', cloze: 'Lückentext', fix: 'Fehlerjagd', sentence: item.latin ? 'Übersetzen' : 'Schreiben', dictation: 'Diktat' }[item.type];
+  const k = item.kind || { vocab: 'Wortschatz', typed: 'Aufgabe', choice: Array.isArray(item.answer) ? 'Mehrfachauswahl' : 'Auswahl', kasus: 'Kasus und Numerus', cloze: 'Lückentext', fix: 'Fehlerjagd', sentence: item.latin ? 'Übersetzen' : 'Schreiben', dictation: 'Diktat', num: 'Rechnen', order: 'Ordnen', numline: 'Zahlengerade' }[item.type];
   const ch = item.chapter && item.chapter.length ? 'Lektion ' + item.chapter.join(', ') : null;
   return [item.more ? '🚀 Extra' : null, isDaily(pack) ? '📅 ' + dayLabel(pack.daily.date) : null, pack.subject, k, ch].filter(Boolean).join(' · ');
 }
@@ -1066,12 +1073,12 @@ function showFeedback(ctx, result, info, gr) {
   ctx.card.querySelectorAll('input,textarea,button').forEach(b => { if (!b.classList.contains('keep')) b.disabled = true; });
   const title = { right: ['✓ Richtig!', 'Super!', 'Genau!', 'Stark!'][Math.floor(Math.random() * 4)], partial: '≈ Fast!', wrong: '✗ Noch nicht.' }[result];
   const fb = el('div', { class: 'fb pop ' + result }, el('div', { class: 'title' }, title));
-  if (info.msg) add(fb, el('div', { class: 'line' }, info.msg));
+  if (info.msg) add(fb, el('div', { class: 'line' }, txt(pack, info.msg)));
   if (info.diff) { const [g, e] = diffNodes(info.diff[0], info.diff[1]); add(fb, el('div', { class: 'line small' }, 'Du: ', g), el('div', { class: 'line' }, 'Richtig: ', e)); }
-  else if (info.correct && result !== 'right') add(fb, el('div', { class: 'line' }, 'Richtig: ', el('b', null, info.correct)));
-  else if (info.correct && info.showCorrect) add(fb, el('div', { class: 'line' }, el('b', null, info.correct)));
+  else if (info.correct && result !== 'right') add(fb, el('div', { class: 'line' }, 'Richtig: ', el('b', null, txt(pack, info.correct))));
+  else if (info.correct && info.showCorrect) add(fb, el('div', { class: 'line' }, el('b', null, txt(pack, info.correct))));
   for (const n of info.notes || []) add(fb, el('div', { class: 'line small' }, NOTE_TEXT[n] || n, n === 'article' && info.articles ? ' (' + info.articles.join(', ') + ')' : ''));
-  if (item.explain) add(fb, el('div', { class: 'line' }, item.explain));
+  if (item.explain) add(fb, el('div', { class: 'line' }, txt(pack, item.explain)));
   if (item.type === 'vocab') {
     if (item.example) add(fb, el('div', { class: 'ex' }, el('span', { class: 'la' }, item.example.la), ' = ', item.example.de));
     if (item.hook) add(fb, el('div', { class: 'line small muted' }, 'Merkhilfe (Buch): ', item.hook));
@@ -1157,7 +1164,7 @@ RENDER.vocab = ctx => {
 RENDER.typed = ctx => {
   const { item, pack } = ctx.entry;
   const inp = textInput(ctx, ctx.lang === 'la' ? 'Antwort auf Latein' : 'Antwort', () => check());
-  add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), el('div', { class: 'prompt' }, item.prompt), item.context ? el('div', { class: 'context' }, item.mark ? highlight(item.context, item.mark) : item.context) : null, inp);
+  add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), el('div', { class: 'prompt' }, txt(pack, item.prompt)), item.context ? el('div', { class: 'context' }, item.mark ? highlight(item.context, item.mark) : txt(pack, item.context)) : null, MX.figure(item.figure), inp);
   function check() {
     if (!inp.value.trim()) { toast('Schreib eine Antwort – raten ist erlaubt!'); return; }
     const m = bestMatch(inp.value, item.answers, { lang: ctx.lang, strict: ctx.strict, eq: ctx.eq });
@@ -1170,8 +1177,8 @@ RENDER.typed = ctx => {
 };
 RENDER.choice = ctx => {
   const { item, pack } = ctx.entry, multi = Array.isArray(item.answer);
-  add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), el('div', { class: 'prompt' }, item.prompt),
-    item.context ? el('div', { class: 'context' }, item.mark ? highlight(item.context, item.mark) : item.context) : null);
+  add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), el('div', { class: 'prompt' }, txt(pack, item.prompt)),
+    item.context ? el('div', { class: 'context' }, item.mark ? highlight(item.context, item.mark) : txt(pack, item.context)) : null, MX.figure(item.figure));
   const order = item.keepOrder || item.grid || item.options.length <= 2 ? item.options.map((o, i) => i) : shuffle(item.options.map((o, i) => i));
   const box = el('div', { class: 'options' + (item.grid ? ' grid' : '') });
   if (!multi) {
@@ -1179,7 +1186,7 @@ RENDER.choice = ctx => {
       const ok = i === item.answer; e.currentTarget.classList.add(ok ? 'right' : 'wrong');
       if (!ok) box.querySelector(`[data-i="${item.answer}"]`).classList.add('right');
       ctx.done(ok ? 'right' : 'wrong', { answer: item.options[i], correct: item.options[item.answer] });
-    } }, item.options[i]));
+    } }, txt(pack, item.options[i])));
     add(ctx.card, box);
     setFooter(ctx, [hintBtn(ctx) || el('span', { class: 'spacer' })]);
     return;
@@ -1197,7 +1204,7 @@ RENDER.choice = ctx => {
   for (const i of order) add(box, el('button', { 'data-i': i, onclick: e => {
     if (sel.has(i)) sel.delete(i); else sel.add(i);
     e.currentTarget.classList.toggle('sel', sel.has(i)); btn.disabled = !sel.size;
-  } }, item.options[i]));
+  } }, txt(pack, item.options[i])));
   add(ctx.card, el('p', { class: 'small muted' }, 'Tippe alle passenden Antworten an.'), box);
   setFooter(ctx, [hintBtn(ctx), btn].filter(Boolean));
 };
@@ -1357,6 +1364,96 @@ RENDER.dictation = ctx => {
   setFooter(ctx, [primaryBtn('Prüfen', check)]);
 };
 
+/* ------------------------------------------------------------------ maths items (2.1, mathe.js) */
+/** the number field with a row of keys the phone's number pad may lack: − / , space (mixed numbers) % */
+function numField(ctx, item, onEnter) {
+  const inp = textInput(ctx, 'Zahl', onEnter);
+  inp.setAttribute('inputmode', 'decimal'); inp.classList.add('numin'); inp.setAttribute('aria-label', 'Deine Zahl');
+  const put = s => {
+    const a = inp.selectionStart == null ? inp.value.length : inp.selectionStart, b = inp.selectionEnd == null ? a : inp.selectionEnd;
+    inp.setRangeText(s, a, b, 'end');
+    if (document.activeElement !== inp) inp.focus({ preventScroll: true });
+  };
+  // the key must not take the focus: the soft keyboard stays open
+  const key = (label, s, aria) => { const b = el('button', { class: 'nkey', type: 'button', 'aria-label': aria, onclick: () => put(s) }, label); b.addEventListener('mousedown', e => e.preventDefault()); return b; };
+  const suffix = item.form === 'pct' ? '%' : item.unit || '';
+  return [el('div', { class: 'numrow' }, inp, suffix ? el('span', { class: 'unit' }, suffix) : null),
+    el('div', { class: 'numkeys' }, key('−', '-', 'Minus'), key('/', '/', 'Bruchstrich'), key(',', ',', 'Komma'), key('␣', ' ', 'Leerzeichen, z. B. für 1 3/4'), item.form === 'pct' ? null : key('%', '%', 'Prozent'))];
+}
+/** check a typed number; false when there is nothing to check yet */
+function numDone(ctx, item, value) {
+  const r = MX.check(item, value);
+  if (r.empty) { toast('Schreib eine Zahl – raten ist erlaubt!'); return false; }
+  if (r.bad) { toast('Das kann ich nicht als Zahl lesen. So geht es: −3 · 0,75 · 3/4 · 1 3/4' + (item.form === 'pct' ? '' : ' · 15 %'), 5000); return false; }
+  ctx.done(r.result, { answer: value, correct: MX.solution(item), msg: r.msg || null, fehler: r.fehler || null, showCorrect: !!item.between });
+  return true;
+}
+RENDER.num = ctx => {
+  const { item, pack } = ctx.entry;
+  const field = numField(ctx, item, () => numDone(ctx, item, field[0].firstChild.value));
+  add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), el('div', { class: 'prompt' }, txt(pack, item.prompt)),
+    item.context ? el('div', { class: 'context' }, txt(pack, item.context)) : null, MX.figure(item.figure), field);
+  setFooter(ctx, [hintBtn(ctx), primaryBtn('Prüfen', () => numDone(ctx, item, field[0].firstChild.value))].filter(Boolean));
+};
+RENDER.order = ctx => {
+  const { item, pack } = ctx.entry, n = item.seq.length;
+  const vs = item.seq.map(MX.parse), sep = vs.every(Boolean) ? (MX.cmp(vs[1], vs[0]) > 0 ? ' < ' : ' > ') : ' ; ';
+  let idx = shuffle(item.seq.map((x, i) => i));
+  for (let t = 0; t < 8 && idx.every((v, i) => v === i); t++) idx = shuffle(idx); // never already in order
+  const lineBox = el('div', { class: 'tiles line' }), bank = el('div', { class: 'tiles' }), chosen = [];
+  for (const i of idx) {
+    const t = el('button', { class: 'tile' }, txt(pack, item.seq[i]));
+    t.onclick = () => {
+      if (t.classList.contains('used') || ctx.answered) return;
+      t.classList.add('used');
+      const c = el('button', { class: 'tile', 'data-i': i }, txt(pack, item.seq[i]));
+      c.onclick = () => { if (ctx.answered) return; c.remove(); t.classList.remove('used'); chosen.splice(chosen.indexOf(c), 1); };
+      chosen.push(c); add(lineBox, c);
+    };
+    add(bank, t);
+  }
+  add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), el('div', { class: 'prompt' }, txt(pack, item.prompt || (sep === ' > ' ? 'Ordne der Größe nach. Beginne mit der größten Zahl.' : 'Ordne der Größe nach. Beginne mit der kleinsten Zahl.'))),
+    el('p', { class: 'muted small' }, 'Tippe die Zahlen der Reihe nach an. Oben antippen nimmt eine Zahl zurück.'), lineBox, bank);
+  setFooter(ctx, [hintBtn(ctx), primaryBtn('Prüfen', () => {
+    if (chosen.length < n) { toast('Tippe alle Zahlen an.'); return; }
+    const got = chosen.map(c => +c.dataset.i);
+    let inv = 0; for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) if (got[a] > got[b]) inv++;
+    const result = inv === 0 ? 'right' : inv === 1 && n >= 3 ? 'partial' : 'wrong'; // one swap of neighbours: almost
+    chosen.forEach((c, p) => c.classList.add(got[p] === p ? 'ok' : 'no'));
+    ctx.done(result, { answer: got.map(i => item.seq[i]).join(sep), correct: item.seq.join(sep), msg: result === 'partial' ? 'Fast: zwei Zahlen sind vertauscht.' : null });
+  })].filter(Boolean));
+};
+RENDER.numline = ctx => {
+  const { item, pack } = ctx.entry, place = item.mode === 'place';
+  const nl = MX.numline(item, { mark: place ? null : item.mark });
+  add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)),
+    el('div', { class: 'prompt' }, txt(pack, item.prompt || (place ? 'Wo liegt diese Zahl? Tippe auf die Zahlengerade.' : 'Welche Zahl zeigt der rote Pfeil?'))),
+    // the default prompt names no number; a pack's own prompt names it or asks to work it out (then showing it would give it away)
+    place && !item.prompt ? el('div', { class: 'nltarget' }, 'Gesucht: ', el('b', null, txt(pack, String(item.target).replace(/-/g, '−')))) : null, el('div', { class: 'nlbox' }, nl.svg));
+  if (!place) {
+    const field = numField(ctx, item, () => numDone(ctx, item, field[0].firstChild.value));
+    add(ctx.card, field);
+    setFooter(ctx, [hintBtn(ctx), primaryBtn('Prüfen', () => numDone(ctx, item, field[0].firstChild.value))].filter(Boolean));
+    return;
+  }
+  // place: tap the line (snaps to the nearest tick), then ◀ ▶ move it one tick
+  let k = null, dotEl = null;
+  const btn = primaryBtn('Prüfen', () => {
+    if (k == null) { toast('Tippe zuerst auf die Zahlengerade.'); return; }
+    const tk = nl.kOf(item.target), ok = k === tk;
+    dotEl.setAttribute('class', 'pick ' + (ok ? 'right' : 'wrong'));
+    if (!ok) nl.svg.append(MX.dot(nl, tk, 'right'));
+    const off = Math.abs(k - tk) === 1 ? 'Knapp daneben: ein Strich zu weit ' + (k > tk ? 'rechts.' : 'links.') : null;
+    ctx.done(ok ? 'right' : 'wrong', { answer: nl.valText(k), correct: String(item.target), msg: ok ? null : off });
+  }, true);
+  const show = () => { if (dotEl) dotEl.remove(); dotEl = MX.dot(nl, k, 'sel'); nl.svg.append(dotEl); btn.disabled = false; };
+  nl.svg.addEventListener('click', e => { if (ctx.answered) return; k = nl.kAt(e.clientX); show(); });
+  const nudge = d => el('button', { class: 'btn-sm', type: 'button', 'aria-label': d < 0 ? 'einen Strich nach links' : 'einen Strich nach rechts',
+    onclick: () => { if (ctx.answered) return; k = k == null ? Math.round(nl.K / 2) : Math.max(0, Math.min(nl.K, k + d)); show(); } }, d < 0 ? '◀' : '▶');
+  add(ctx.card, el('div', { class: 'row nudge' }, nudge(-1), el('span', { class: 'small muted spacer' }, 'Tippe auf die Zahlengerade. Mit ◀ ▶ schiebst du den Punkt genau.'), nudge(1)));
+  setFooter(ctx, [hintBtn(ctx), btn].filter(Boolean));
+};
+
 /* ------------------------------------------------------------------ speech */
 function speak(text, lang, force, rate) {
   if (!('speechSynthesis' in window)) return false;
@@ -1420,10 +1517,10 @@ function nextStep(Gm) {
   return null;
 }
 function itemLabel(it) {
-  return ({ vocab: it.term, typed: it.prompt + (it.context ? ' – ' + it.context : ''), choice: it.prompt + (it.context ? ' – ' + it.context : ''), kasus: `${it.word} (${it.sentence})`, cloze: it.text, fix: (it.latin ? it.latin + ' → ' : '') + it.wrong, sentence: it.latin || it.prompt, dictation: 'Diktat: ' + it.say })[it.type] || it.id;
+  return ({ vocab: it.term, typed: it.prompt + (it.context ? ' – ' + it.context : ''), choice: it.prompt + (it.context ? ' – ' + it.context : ''), kasus: `${it.word} (${it.sentence})`, cloze: it.text, fix: (it.latin ? it.latin + ' → ' : '') + it.wrong, sentence: it.latin || it.prompt, dictation: 'Diktat: ' + it.say, num: it.prompt, order: it.prompt || 'Ordnen', numline: it.prompt || 'Zahlengerade' })[it.type] || it.id;
 }
 function correctLabel(it) {
-  return ({ vocab: (it.meanings || []).join(', '), typed: (it.answers || [])[0], choice: Array.isArray(it.answer) ? it.answer.map(i => (it.options || [])[i]).join(' · ') : (it.options || [])[it.answer], kasus: `${it.kasus} ${it.numerus}`, cloze: (it.answers || []).map(a => a[0]).join(' | '), fix: (it.fixed || [])[0], sentence: (it.answers || [])[0], dictation: (it.answers || [])[0] })[it.type] || '';
+  return ({ vocab: (it.meanings || []).join(', '), typed: (it.answers || [])[0], choice: Array.isArray(it.answer) ? it.answer.map(i => (it.options || [])[i]).join(' · ') : (it.options || [])[it.answer], kasus: `${it.kasus} ${it.numerus}`, cloze: (it.answers || []).map(a => a[0]).join(' | '), fix: (it.fixed || [])[0], sentence: (it.answers || [])[0], dictation: (it.answers || [])[0], num: MX.solution(it), order: (it.seq || []).join(' ; '), numline: it.mode === 'place' ? String(it.target) : MX.solution(it) })[it.type] || '';
 }
 
 /* ------------------------------------------------------------------ parents (English) */
@@ -1613,7 +1710,10 @@ function viewImport() {
     // one pack, a list of packs, or a bundle { "format": "lernpack-bundle-1", "packs": [...] } (e.g. a day's recaps)
     const list = Array.isArray(p) ? p : p && p.format === 'lernpack-bundle-1' && Array.isArray(p.packs) ? p.packs : [p];
     if (!list.length) { add(out, el('div', { class: 'fb wrong' }, el('div', { class: 'title' }, 'The list is empty'))); return; }
-    const res = list.map(pk => ({ pk, v: validatePack(pk) })), bad = res.filter(r => r.v.errs.length);
+    let res;
+    try { res = list.map(pk => ({ pk, v: validatePack(pk) })); }
+    catch (err) { add(out, el('div', { class: 'fb wrong' }, el('div', { class: 'title' }, 'This pack cannot be checked'), el('div', { class: 'small' }, String(err && err.message || err)), el('p', { class: 'small' }, 'Send this line back to Claude and ask for a corrected pack.'))); return; }
+    const bad = res.filter(r => r.v.errs.length);
     if (bad.length) {
       add(out, el('div', { class: 'fb wrong' }, el('div', { class: 'title' }, list.length === 1 ? 'This pack has errors' : `${bad.length} of ${list.length} packs have errors`),
         bad.map(r => [list.length > 1 ? el('div', { class: 'small' }, el('b', null, (r.pk && (r.pk.title || r.pk.id)) || '?')) : null, r.v.errs.map(x => el('div', { class: 'small' }, '• ' + x))]),

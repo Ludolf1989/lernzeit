@@ -182,6 +182,9 @@ const Q = (() => {
       case 'fix': t = 25 + len(item.wrong) / 2; break;
       case 'sentence': { const a = (item.answers || [])[0]; t = mode === 'tiles' ? 15 + 2.5 * String(a || '').split(/\s+/).length : 20 + 1.3 * len(a); break; }
       case 'dictation': t = 15 + 1.5 * len((item.answers || [])[0]); break;
+      case 'num': t = 20 + len(item.prompt) / 15; break;
+      case 'order': t = 10 + 7 * (item.seq || []).length; break;
+      case 'numline': t = item.mode === 'place' ? 20 : 25; break;
       default: t = 20;
     }
     return Math.min(180, Math.ceil(t / 5) * 5);
