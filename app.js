@@ -1,6 +1,6 @@
 /* Lernzeit – practice what school asks for. Personal use, no tracking, data stays on the device. */
 'use strict';
-const VERSION = '1.2.0';
+const VERSION = '2.0.0';
 
 /* ------------------------------------------------------------------ helpers */
 const $ = (s, r = document) => r.querySelector(s);
@@ -42,9 +42,16 @@ function loadProfile(pid) {
   prog.items = prog.items || {}; prog.sessions = prog.sessions || []; prog.days = prog.days || {};
   prog.flags = prog.flags || []; prog.exams = prog.exams || {};
   prog.dayStars = prog.dayStars || {}; prog.isl = prog.isl || {}; // stars per daily recap, island per subject
-  prog.settings = Object.assign({ len: 15, newMax: 8, play: 'kampf', zeit: 'leicht', boss: 'more', pts: 10, ptsDay: 30 }, prog.settings || {});
+  // tf: time factor for the coin; dirOn: per subject, questions that make the child write the foreign language
+  prog.settings = Object.assign({ tf: 1, dirOn: {} }, prog.settings || {});
+  for (const k of ['len', 'newMax', 'play', 'zeit', 'boss', 'pts', 'ptsDay']) delete prog.settings[k]; // 1.2 settings: 2.0 decides these itself
+  prog.fights = prog.fights || {}; prog.bosses = prog.bosses || {}; // won fights and bosses: "packId#fightId" / "packId#questId"
   cur = { pid, packs, prog, eq: {} };
   for (const p of Object.values(packs)) cur.eq[p.id] = buildEq(p.equivalents);
+  G.migrateDays();
+  // a fight cut off by closing the app (or the phone ending it in the background) counts as not won: the win row breaks
+  if (prog.openFight) { G.gs().winRow = 0; delete prog.openFight; }
+  saveProg();
 }
 const saveProg = () => store.set('lz.prog.' + cur.pid, cur.prog);
 const savePacks = () => store.set('lz.packs.' + cur.pid, cur.packs);
@@ -202,8 +209,36 @@ function validatePack(p) {
       case 'sentence': need(it, 'latin/from oder prompt', it.latin || it.from || it.prompt); need(it, 'answers', arr(it.answers)); break;
       case 'dictation': need(it, 'say', it.say); need(it, 'answers', arr(it.answers)); break;
     }
+    if (it.time != null && !(typeof it.time === 'number' ? it.time >= 5 && it.time <= 240 : it.time && typeof it.time === 'object' && Object.values(it.time).every(v => typeof v === 'number' && v >= 5 && v <= 240)))
+      errs.push(`Item ${it.id}: "time" muss Sekunden sein (5–240) oder { "Form": Sekunden }.`);
+    if (it.dir != null && !(typeof it.dir === 'string' && /^[a-z]{2}-[a-z]{2}$/.test(it.dir))) errs.push(`Item ${it.id}: "dir" muss z. B. "de-la" sein.`);
     if (!arr(it.topics)) warns.push(`Item ${it.id}: keine topics.`);
     for (const t of it.topics || []) if (!topicIds.has(t)) { topicIds.add(t); warns.push(`Thema "${t}" ist nicht in "topics" beschrieben – wird ergänzt.`); }
+  }
+  // version 2.0: fixed fights ("fights") and quests ("quests"); references that do not fit are only notes
+  const fightIds = new Set();
+  if (p.fights != null) {
+    if (!Array.isArray(p.fights) || !p.fights.every(f => f && typeof f.id === 'string' && idList(f.items))) errs.push('"fights" muss eine Liste von { "id", "title", "items": [Item-ids] } sein.');
+    else {
+      const inF = new Set();
+      for (const f of p.fights) {
+        if (fightIds.has(f.id)) errs.push(`Kampf-id doppelt: ${f.id}`); fightIds.add(f.id);
+        for (const id of f.items) {
+          const it = p.items.find(x => x.id === id);
+          if (!it) warns.push(`Kampf ${f.id}: Item ${id} gibt es nicht.`); else if (it.more) warns.push(`Kampf ${f.id}: ${id} ist eine Extra-Aufgabe (gehört zum Endgegner).`);
+          if (inF.has(id)) warns.push(`Item ${id} steht in zwei Kämpfen (zählt nur im ersten).`); inF.add(id);
+        }
+      }
+    }
+  }
+  if (p.quests != null) {
+    if (!Array.isArray(p.quests) || !p.quests.every(q => q && typeof q.id === 'string' && idList(q.fights) && (q.boss == null || idList(q.boss)))) errs.push('"quests" muss eine Liste von { "id", "title", "fights": [Kampf-ids], "boss": [Item-ids] } sein.');
+    else for (const [qi, q] of p.quests.entries()) {
+      if (q.id === 'mehr' || /#/.test(q.id)) errs.push(`Quest-id "${q.id}" ist nicht erlaubt ("mehr" nutzt die App selbst, # trennt Pack und Quest).`);
+      else if (p.quests.findIndex(x => x.id === q.id) !== qi) errs.push(`Quest-id "${q.id}" kommt zweimal vor.`);
+      for (const f of q.fights) if (!fightIds.has(f) && !/^t:/.test(f)) warns.push(`Quest ${q.id}: Kampf ${f} gibt es nicht.`);
+      for (const id of q.boss || []) { const it = p.items.find(x => x.id === id); if (!it || !it.more) warns.push(`Quest ${q.id}: ${id} ist keine Extra-Aufgabe.`); }
+    }
   }
   return { errs: errs.slice(0, 15), warns: [...new Set(warns)].slice(0, 10) };
 }
@@ -289,7 +324,7 @@ function fehlerStats(subj) {
   const st = {};
   const get = id => st[id] || (st[id] = { id, open: 0, tests: 0, f: fehlerartObj(id) });
   for (const p of Object.values(cur.packs)) if (!subj || subjectOf(p) === subj) for (const f of p.fehlerarten || []) { const s = get(f.id); s.tests = Math.max(s.tests, f.tests || 0); }
-  for (const x of allEntries()) if ((!subj || subjectOf(x.pack) === subj) && inMistake(x)) for (const t of (x.rec.fe && x.rec.fe.length ? x.rec.fe : x.item.fehler || [])) get(t).open++;
+  for (const x of allEntries()) if ((!subj || subjectOf(x.pack) === subj) && inMistake(x) && Q.visible(x.pack, x.item)) for (const t of (x.rec.fe && x.rec.fe.length ? x.rec.fe : x.item.fehler || [])) get(t).open++;
   return Object.values(st).filter(s => s.open || s.tests).sort((a, b) => (b.open * 2 + b.tests) - (a.open * 2 + a.tests));
 }
 function topicStats(pack) {
@@ -312,101 +347,60 @@ function topicObj(tid, pk) {
 
 /* ------------------------------------------------------------------ sessions */
 let S = null; // running session
-function interleave(list) {
-  const groups = new Map();
-  for (const x of list) { const k = x.item.type === 'vocab' ? 'vocab:' + x.item.topics[0] : x.item.topics[0] + ':' + x.item.type; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(x); }
-  const qs = [...groups.values()], out = [];
-  while (qs.some(q => q.length)) for (const q of qs) if (q.length) out.push(q.shift());
-  return out;
+/** the questions of a fight in pack order, lightly mixed (see shuffleLight) */
+function queueOf(pack, ids, extra) {
+  return shuffleLight(ids.map(id => entryByKey(pack.id + '/' + id)).filter(Boolean)).map(x => Object.assign({ key: x.key }, extra || {}));
 }
-/** which items a session draws from */
-function sessionFilter(mode, arg) {
-  if (mode === 'today') return () => true;
-  if (mode === 'pack' || mode === 'day') return x => x.pack.id === arg;
-  if (mode === 'topic') { const [p, t] = String(arg).includes('|') ? String(arg).split('|') : [null, arg]; return x => (!p || x.pack.id === p) && x.item.topics.includes(t); }
-  const subj = String(arg || '').split('|')[0];
-  return x => !subj || subjectOf(x.pack) === subj;
+/** the weakest other questions (most mistakes, lowest box): they fill a small rematch or boss up to 5 */
+function weakest(pack, ids, n, skip) {
+  if (n <= 0) return [];
+  const have = new Set(skip);
+  return ids.filter(id => !have.has(id)).map(id => entryByKey(pack.id + '/' + id)).filter(Boolean)
+    .sort((a, b) => ((b.rec ? b.rec.wrong : 0) - (a.rec ? a.rec.wrong : 0)) || ((a.rec ? a.rec.box : 0) - (b.rec ? b.rec.box : 0))).slice(0, n).map(x => x.item.id);
 }
-/** boss questions come from the same subject as the level */
-function bossFilter(mode, arg) {
-  const f = bossScope(mode, arg);
-  // a recap's questions wait for its own fight: until the child has seen them they are no boss anywhere else
-  return x => f(x) && (!isDaily(x.pack) || (mode === 'day' && x.pack.id === arg) || !!(x.rec && x.rec.seen));
-}
-function bossScope(mode, arg) {
-  if (mode === 'today') return () => true;
-  if (mode === 'day') {
-    // the recap's own extra items; with fewer than 3, extra items of its subject; else (or with boss setting Normal)
-    // game.js repeats the recap's hardest questions
-    const pk = cur.packs[arg];
-    if (!pk) return () => false;
-    if (cur.prog.settings.boss !== 'normal' && pk.items.filter(i => i.more).length >= 3) return x => x.pack.id === arg;
-    return x => subjectOf(x.pack) === subjectOf(pk) && (!!x.item.more || x.pack.id === arg);
-  }
-  let subj = String(arg || '').split('|')[0];
-  if (mode === 'pack' || mode === 'topic') { const pk = cur.packs[mode === 'pack' ? arg : (String(arg).includes('|') ? String(arg).split('|')[0] : '')]; subj = pk ? subjectOf(pk) : ''; }
-  return x => !subj || subjectOf(x.pack) === subj;
-}
-function buildSession(mode, arg) {
-  const n = cur.prog.settings.len, now = Date.now();
-  const all = allEntries().filter(sessionFilter(mode, arg)), ts = topicStats();
-  const base = all.filter(x => !x.item.more);
-  const weakTopic = x => x.item.topics.some(t => ts[t] && ts[t].seen && ts[t].conf < 0.8);
-  const seen = x => x.rec && x.rec.seen;
-  let out = [];
-  if (mode === 'today' || mode === 'pack') {
-    const due = base.filter(x => seen(x) && x.rec.due <= now)
-      .sort((a, b) => (inFocus(b) - inFocus(a)) || (weakTopic(b) - weakTopic(a)) || (a.rec.box - b.rec.box) || (b.rec.wrong - a.rec.wrong));
-    // new items of a daily recap come in its own fight (the timeline on the island), not in "Heute dran"
-    const fresh = interleave(base.filter(x => inFocus(x) && !seen(x) && !(x.rec && x.rec.intro) && !(mode === 'today' && isDaily(x.pack)))
-      .sort((a, b) => (!!b.item.weak - !!a.item.weak) || (a.idx - b.idx)));
-    const introduced = base.filter(x => x.rec && x.rec.intro && !x.rec.seen);
-    out = introduced.concat(due).slice(0, n);
-    const newMax = cur.prog.settings.newMax;
-    out = out.concat(fresh.slice(0, Math.max(0, Math.min(newMax, n - out.length))));
-    if (out.length < n) {
-      const soon = base.filter(x => inFocus(x) && seen(x) && x.rec.due > now && x.rec.box < SAFE + 1)
-        .sort((a, b) => (a.rec.box - b.rec.box) || (a.rec.due - b.rec.due));
-      out = out.concat(soon.slice(0, n - out.length));
+/** a fight's questions and look. fight | rematch | boss: arg "packId#questId#fightId"; mistakes: the subject;
+    fehlerart: "subject|type" (one fight of at most 12) */
+function fightPlan(mode, arg) {
+  if (mode === 'fight' || mode === 'rematch' || mode === 'boss') {
+    const [pid, qid, fid] = String(arg).split('#'), fd = Q.find(pid, qid, fid);
+    if (!fd) return null;
+    const { pack, q } = fd, subj = subjectOf(pack), total = q.fights.length + (q.boss.length ? 1 : 0);
+    const base = { pid, qid, subj, total };
+    if (mode === 'boss') {
+      if (!Q.questState(pack, q).bossOpen) return null;
+      // 3–4 extra items: the quest's weakest questions come back to make 5 (a replay never steps a box up)
+      const ids = Q.bossIds(pack, q), fill = ids.length < 5 ? weakest(pack, q.fights.flatMap(f => f.ids), 5 - ids.length, ids) : [];
+      return { queue: queueOf(pack, ids).concat(queueOf(pack, fill, { replay: true })),
+        spec: Object.assign(base, { kind: 'boss', fid: 'boss', title: q.title + ' – Endgegner', foe: Q.bossFor(pack, q), scene: Q.sceneFor(pack, q, total - 1, total), idx: total - 1 }) };
     }
-    if (out.length < n) out = out.concat(fresh.slice(newMax, newMax + n - out.length));
-  } else if (mode === 'day') {
-    // the day's recap: all of it, new items in order first, then the ones that went wrong
-    const fresh = base.filter(x => !seen(x)).sort((a, b) => a.idx - b.idx);
-    const rest = base.filter(seen).sort((a, b) => ((a.rec.last === 'right') - (b.rec.last === 'right')) || (a.rec.box - b.rec.box));
-    out = fresh.concat(rest).slice(0, 20);
-  } else if (mode === 'mistakes') {
-    const mist = all.filter(inMistake)
-      .sort((a, b) => ((b.rec.last !== 'right') - (a.rec.last !== 'right')) || (b.rec.wrong - a.rec.wrong) || ((b.rec.lastAt || 0) - (a.rec.lastAt || 0)));
-    out = mist.slice(0, n);
+    const f = fd.f; if (!f) return null;
+    const idx = q.fights.indexOf(f);
+    let ids = f.ids;
+    if (mode === 'rematch') { const due = Q.dueIds(pack, f).slice(0, Q.MAXF); ids = due.concat(weakest(pack, f.ids, Math.min(5, f.ids.length) - due.length, due)); }
+    return { queue: queueOf(pack, ids), spec: Object.assign(base, { kind: mode === 'rematch' ? 'rematch' : 'fight', fid: f.id, title: f.title, foe: Q.foeFor(pack, q, idx), scene: Q.sceneFor(pack, q, idx, total), idx }) };
+  }
+  const subj = String(arg || '').split('|')[0], tag = mode === 'fehlerart' ? String(arg).split('|')[1] : null, n = 12;
+  const all = allEntries().filter(x => subjectOf(x.pack) === subj && Q.visible(x.pack, x.item)), base = all.filter(x => !x.item.more);
+  let out;
+  if (tag) {
+    const has = x => (x.item.fehler || []).includes(tag) || (x.rec && (x.rec.fe || []).includes(tag));
+    const inT = base.filter(has);
+    out = inT.filter(inMistake).concat(shuffle(inT.filter(x => !inMistake(x) && !(x.rec && x.rec.box >= SAFE))).sort((a, b) => (a.rec ? a.rec.box : 1) - (b.rec ? b.rec.box : 1))).slice(0, n);
+  } else {
+    out = all.filter(inMistake).sort((a, b) => ((b.rec.last !== 'right') - (a.rec.last !== 'right')) || (b.rec.wrong - a.rec.wrong) || ((b.rec.lastAt || 0) - (a.rec.lastAt || 0))).slice(0, n);
     // train the most frequent mistake types with other items of the same type
-    const types = fehlerStats(String(arg || '').split('|')[0] || null).slice(0, 3).map(f => f.id);
+    const types = fehlerStats(subj).slice(0, 3).map(f => f.id);
     if (types.length && out.length < n) {
       const have = new Set(out.map(x => x.key));
       const trainers = shuffle(base.filter(x => !have.has(x.key) && (x.item.fehler || []).some(t => types.includes(t)) && !(x.rec && x.rec.box >= SAFE)))
         .sort((a, b) => (a.rec ? a.rec.box : 1) - (b.rec ? b.rec.box : 1));
       out = out.concat(trainers.slice(0, n - out.length));
     }
-  } else if (mode === 'fehlerart') {
-    const tag = String(arg).split('|')[1];
-    const has = x => (x.item.fehler || []).includes(tag) || (x.rec && (x.rec.fe || []).includes(tag));
-    const inT = base.filter(has);
-    out = inT.filter(inMistake).concat(shuffle(inT.filter(x => !inMistake(x) && !(x.rec && x.rec.box >= SAFE))).sort((a, b) => (a.rec ? a.rec.box : 1) - (b.rec ? b.rec.box : 1))).slice(0, n);
-  } else if (mode === 'more') {
-    const more = all.filter(x => x.item.more);
-    const due = more.filter(x => seen(x) && x.rec.due <= now).sort((a, b) => a.rec.box - b.rec.box);
-    const fresh = more.filter(x => !seen(x)).sort((a, b) => a.idx - b.idx);
-    const rest = more.filter(x => seen(x) && x.rec.due > now).sort((a, b) => (a.rec.box - b.rec.box) || (a.rec.due - b.rec.due));
-    out = due.concat(interleave(fresh), rest).slice(0, Math.min(n, 12));
-  } else if (mode === 'topic') {
-    const due = base.filter(x => seen(x) && x.rec.due <= now).sort((a, b) => a.rec.box - b.rec.box);
-    const fresh = base.filter(x => !seen(x)).sort((a, b) => (!!b.item.weak - !!a.item.weak) || (a.idx - b.idx));
-    const rest = base.filter(x => seen(x) && x.rec.due > now).sort((a, b) => (a.rec.box - b.rec.box) || (a.rec.due - b.rec.due));
-    out = due.concat(fresh, rest).slice(0, n);
   }
-  const seenKeys = new Set();
-  out = out.filter(x => !seenKeys.has(x.key) && seenKeys.add(x.key));
-  return shuffleLight(out).map(x => ({ key: x.key }));
+  const scenes = G.sceneIds('');
+  return { queue: shuffleLight(out).map(x => ({ key: x.key })),
+    spec: { kind: 'fehler', pid: null, qid: null, fid: tag || 'fehler', subj, title: tag ? (fehlerartObj(tag).title || tag) : 'Meine Fehler besiegen',
+      foe: Q.foeOf('fehler|' + subj + '|' + (tag || '') + '|' + dayStr()), scene: scenes.length ? scenes[Q.hash(subj + dayStr()) % scenes.length] : null, idx: 0, total: 1 } };
 }
 function shuffleLight(list) { // keep priority roughly, avoid same type twice in a row
   const out = [], rest = list.slice();
@@ -419,43 +413,32 @@ function shuffleLight(list) { // keep priority roughly, avoid same type twice in
   return out;
 }
 function startSession(mode, arg) {
-  const queue = buildSession(mode, arg);
-  if (!queue.length) { toast({ mistakes: 'Keine offenen Fehler – super!', more: 'Hier gibt es noch keine Extra-Aufgaben.', fehlerart: 'Dazu gibt es gerade nichts zu üben.' }[mode] || 'Gerade nichts zu üben. Schau später wieder rein!'); return; }
-  const kampf = cur.prog.settings.play !== 'ruhig';
-  const begin = () => {
-    S = { mode, arg, queue, i: 0, start: Date.now(), right: 0, wrong: 0, partial: 0, wrongKeys: [], secs: 0 };
-    if (kampf) G.setup(S, bossFilter(mode, arg));
-    go('practice');
-  };
-  if (kampf && !G.gs().hero) { G.heroPicker(begin); return; }
-  begin();
+  const plan = fightPlan(mode, arg);
+  if (!plan || !plan.queue.length) { toast({ mistakes: 'Keine offenen Fehler – super!', fehlerart: 'Dazu gibt es gerade nichts zu üben.', boss: 'Der Endgegner wartet, bis alle Kämpfe gewonnen sind.' }[mode] || 'Hier gibt es gerade nichts zu kämpfen.'); return; }
+  G.leave();
+  S = { mode, arg, queue: plan.queue, i: 0, start: Date.now(), right: 0, wrong: 0, partial: 0, wrongKeys: [], secs: 0 };
+  G.setup(S, plan.spec);
+  go('practice');
 }
 function addSeconds(sec) {
   const d = dayStr(); cur.prog.days[d] = (cur.prog.days[d] || 0) + sec; S.secs += sec;
 }
-/** writes the session record and a recap's stars, once per session. It runs as soon as the outcome is decided (boss won,
-    last answer given), so closing the app on that screen loses nothing. full: the run reached its end */
+/** writes the session record once per fight, as soon as the outcome is decided (last answer, or leaving), so closing
+    the app on that screen loses nothing. G.book writes the fight's win, stars, boss points and a recap's stars. */
 function bookSession(full) {
   if (!S || S.booked) return;
   S.booked = true;
-  // lostGame: a fight lost by K.O. and finished calmly ("Ruhig weiter") is still a lost fight, not a calm round
-  cur.prog.sessions.push({ at: S.start, end: Date.now(), mode: S.mode, arg: S.arg != null ? String(S.arg).slice(0, 80) : undefined, full, n: S.right + S.wrong + S.partial, right: S.right, wrong: S.wrong, partial: S.partial, secs: Math.round(S.secs), game: S.game ? { level: S.game.level, won: S.game.won, ko: S.game.kosHere, pts: S.game.pts } : S.lostGame });
+  const Gm = S.game, res = Gm ? G.book(S) : null;
+  cur.prog.sessions.push({ at: S.start, end: Date.now(), mode: S.mode, arg: S.arg != null ? String(S.arg).slice(0, 80) : undefined, full, n: S.right + S.wrong + S.partial, right: S.right, wrong: S.wrong, partial: S.partial, secs: Math.round(S.secs),
+    fight: Gm ? { kind: Gm.kind, won: !!Gm.won, stars: res ? res.stars : 0, coins: Gm.coins, ko: Gm.kosHere + (Gm.ko ? 1 : 0) } : undefined });
   cur.prog.sessions = cur.prog.sessions.slice(-300);
-  // a finished daily recap: stars for the share of its own items right (boss questions do not count); the best run stays
-  if (S.mode === 'day' && full && S.dn) {
-    const r = S.dr / S.dn; S.dayStars = r >= 0.95 ? 3 : r >= 0.75 ? 2 : 1;
-    cur.prog.dayStars[S.arg] = Math.max(cur.prog.dayStars[S.arg] || 0, S.dayStars);
-    // when it was first finished: a past week's goal counts it only if that was by the week's Sunday
-    const at = cur.prog.dayAt || (cur.prog.dayAt = {}); if (!at[S.arg]) at[S.arg] = S.start;
-  }
   saveProg();
 }
 function finishSession() {
   if (!S) return;
-  G.leave(); // the fight's timers and sounds end with it
-  // full: the level was won, or every question was answered (also when the child leaves on the last answer's feedback)
-  bookSession(!!((S.game && S.game.won) || S.i >= S.queue.length || (!S.game && S.answered === S.i && S.i === S.queue.length - 1)));
-  // the weekly cup is paid here, where the summary shows it; an app closed before that pays it (with a toast) at the next start
+  G.leave(); // the fight's timers end with it
+  bookSession(!!(S.game && S.game.ended));
+  // the weekly cup is checked here, where the summary shows it; an app closed before that gets it at the next start
   S.weekDone = S.weekDone || checkWeek();
   go('summary');
 }
@@ -471,8 +454,11 @@ let view = 'home', viewArg = null, shownDay = ''; // shownDay: the day the scree
 function go(v, arg) { view = v; viewArg = arg; if (history.state?.v !== v) history.pushState({ v }, ''); render(); window.scrollTo(0, 0); }
 window.addEventListener('popstate', () => {
   if (!$('#modal').classList.contains('hidden')) { closeModal(); history.pushState({ v: view }, ''); return; }
-  if (view === 'practice') { if (confirm('Übung beenden?')) finishSession(); else history.pushState({ v: view }, ''); return; }
-  if (view === 'topic' && viewArg && String(viewArg).includes('|')) { const pk = cur && cur.packs[String(viewArg).split('|')[0]]; if (pk) { view = 'subject'; viewArg = subjectOf(pk); render(); return; } }
+  if (view === 'practice') {
+    if ((S && S.game && (S.game.ended || S.game.ko)) || confirm('Kampf beenden? Er zählt dann als nicht gewonnen.')) finishSession(); else history.pushState({ v: view }, '');
+    return;
+  }
+  if (view === 'quest' && viewArg) { const pk = cur && cur.packs[String(viewArg).split('#')[0]]; if (pk) { view = 'subject'; viewArg = subjectOf(pk); render(); return; } }
   if (view !== 'home') { view = 'home'; render(); }
 });
 function render() {
@@ -482,10 +468,7 @@ function render() {
   const app = $('#app'); app.innerHTML = '';
   if (!meta.profiles.length) { add(app, viewWelcome()); return; }
   if (!cur || cur.pid !== meta.active) loadProfile(meta.active);
-  // the chosen hero is the profile picture (also on the "Wer lernt?" list, so it lives in meta too)
-  const pr = profile(), hero = cur.prog.game && cur.prog.game.hero;
-  if (pr && hero && pr.hero !== hero) { pr.hero = hero; saveMeta(); }
-  const views = { home: viewHome, subject: viewSubject, practice: viewPractice, summary: viewSummary, profiles: viewProfiles, parent: viewParent, import: viewImport, topic: viewTopic, me: viewMe };
+  const views = { home: viewHome, subject: viewSubject, quest: viewQuest, practice: viewPractice, summary: viewSummary, profiles: viewProfiles, parent: viewParent, import: viewImport, me: viewMe };
   add(app, (views[view] || viewHome)());
   // a fight page has a sticky stage: focused fields and feedback must scroll in below it (html scroll-padding-top)
   document.documentElement.classList.toggle('fight', view === 'practice' && !!(S && S.game));
@@ -544,13 +527,12 @@ function statusPill(rec) {
 /* ------------------------------------------------------------------ views: welcome / profiles */
 const EMOJI = ['🦊', '🦉', '🐢', '🐬', '🦁', '🐼', '🚀', '⚽', '🎸', '🐉', '🦅', '🐺'];
 function profileForm(onSave, initial = {}) {
-  let emoji = initial.emoji || EMOJI[meta.profiles.length % EMOJI.length];
+  const pic = { emoji: initial.emoji || EMOJI[meta.profiles.length % EMOJI.length], avatar: initial.avatar || null };
   const name = el('input', { type: 'text', placeholder: 'Vorname', value: initial.name || '', maxlength: 20, autocomplete: 'off' });
-  const pick = el('div', { class: 'emoji-pick' }, EMOJI.map(e => el('button', { class: e === emoji ? 'sel' : '', onclick: ev => { emoji = e; pick.querySelectorAll('button').forEach(b => b.classList.toggle('sel', b === ev.currentTarget)); } }, e)));
-  return el('div', null, el('label', null, 'Name'), name, el('p', null, 'Wähle ein Bild:'), pick,
-    el('p'), el('button', { class: 'btn-pri btn-big', onclick: () => { const n = name.value.trim(); if (!n) { toast('Bitte einen Namen eingeben.'); return; } onSave({ name: n, emoji }); } }, initial.name ? 'Speichern' : 'Los geht’s'));
+  return el('div', null, el('label', null, 'Name'), name, el('p', null, 'Wähle ein Bild:'), picGrid(pic, v => Object.assign(pic, v)),
+    el('p'), el('button', { class: 'btn-pri btn-big', onclick: () => { const n = name.value.trim(); if (!n) { toast('Bitte einen Namen eingeben.'); return; } onSave({ name: n, emoji: pic.emoji, avatar: pic.avatar }); } }, initial.name ? 'Speichern' : 'Los geht’s'));
 }
-function addProfile({ name, emoji }) { const p = { id: uid(), name, emoji }; meta.profiles.push(p); meta.active = p.id; saveMeta(); cur = null; return p; }
+function addProfile({ name, emoji, avatar }) { const p = { id: uid(), name, emoji, avatar: avatar || null }; meta.profiles.push(p); meta.active = p.id; saveMeta(); cur = null; return p; }
 function viewWelcome() {
   return el('div', null, el('img', { class: 'logo', src: 'icons/logo.png', alt: 'Lernzeit' }), el('h1', { class: 'center' }, 'Willkommen bei Lernzeit'),
     el('p', { class: 'center muted' }, 'Üben, was in der Schule wirklich drankommt.'),
@@ -564,9 +546,9 @@ function viewProfiles() {
   add(box, el('button', { class: 'btn-big', onclick: () => withPin(() => modal(el('div', null, el('h2', null, 'Neues Profil'), profileForm(p => { addProfile(p); closeModal(); go('home'); })))) }, '+ Neues Profil'));
   return box;
 }
-/** round profile picture: the hero's face, or the emoji */
+/** round profile picture: a fighter's face (profile.avatar), or the emoji */
 function avatarEl(p, onclick, label) {
-  const s = p.hero && G.faceSrc(p.hero);
+  const s = p.avatar && G.faceSrc(p.avatar);
   return el(onclick ? 'button' : 'div', { class: 'avatar' + (s ? ' pic' : ''), onclick, 'aria-label': label }, s ? el('img', { src: s, alt: '' }) : p.emoji);
 }
 function topBack(title) { return el('div', { class: 'topbar' }, el('button', { class: 'btn-ghost', onclick: () => go('home') }, '← Zurück'), el('h1', { class: 'spacer', style: 'font-size:1.2rem' }, title)); }
@@ -604,20 +586,9 @@ function islandOf(subj) {
 }
 function islandPic(subj, cls) { const i = islandOf(subj); return i ? el('img', { class: 'island ' + (cls || ''), src: i.img, alt: '' }) : el('div', { class: 'ico ' + (cls || '') }, iconOf(subj)); }
 function starsEl(n) { return el('span', { class: 'stars', 'aria-label': `${n} von 3 Sternen` }, '★'.repeat(n), el('i', null, '☆'.repeat(3 - n))); }
-/** one row of the recap timeline: date, title, stars (or new), tap = fight */
-function dayRow(pk, ents, withSubject) {
-  const items = ents.filter(x => x.pack === pk && !x.item.more), stars = cur.prog.dayStars[pk.id] || 0;
-  const seen = items.filter(x => x.rec && x.rec.seen).length;
-  return el('button', { class: 'day ' + (stars ? 'done' : seen ? 'half' : 'new'), onclick: () => startSession('day', pk.id) },
-    el('span', { class: 'dot' }), withSubject ? islandPic(subjectOf(pk), 'mini') : null,
-    el('div', { class: 'spacer' }, el('div', { class: 'small muted' }, [dayLabel(pk.daily.date), withSubject ? subjectOf(pk) : null, `${items.length} ${items.length === 1 ? 'Aufgabe' : 'Aufgaben'}`].filter(Boolean).join(' · ')),
-      el('b', null, pk.daily.title || pk.title)),
-    stars ? starsEl(stars) : el('span', { class: 'pill ' + (seen ? 'part' : 'bad') }, seen ? 'angefangen' : 'neu'),
-    el('span', { class: 'go' }, stars ? '↻' : cur.prog.settings.play !== 'ruhig' ? '⚔️' : '▶'));
-}
 /** recaps of the last week that have no stars yet, newest first */
 function openDays() {
-  return Object.values(cur.packs).filter(pk => isDaily(pk) && !cur.prog.dayStars[pk.id] && daysUntil(pk.daily.date) >= -6 && daysUntil(pk.daily.date) <= 0)
+  return Object.values(cur.packs).filter(pk => isDaily(pk) && !cur.prog.dayStars[pk.id] && daysUntil(pk.daily.date) >= -6 && daysUntil(pk.daily.date) <= 0 && Q.questsOf(pk).length)
     .sort((a, b) => b.daily.date.localeCompare(a.daily.date));
 }
 function weekStart(off = 0) { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (d.getDay() + 6) % 7 + 7 * off); return d; }
@@ -626,27 +597,25 @@ function weekStats(off = 0) {
   let secs = 0, days = 0;
   for (const d = new Date(ws); d < we; d.setDate(d.getDate() + 1)) { const x = cur.prog.days[dayStr(d)] || 0; secs += x; if (x >= 300) days++; }
   const ss = cur.prog.sessions.filter(x => x.at >= ws.getTime() && x.at < we.getTime());
-  // wins: bosses beaten plus calm rounds played to the end, so a mode switch in mid-week neither loses nor doubles anything
-  // (version 1.1 saved no "full": its calm rounds count when they had answers)
-  return { key: dayStr(ws), ws, we, mins: Math.round(secs / 60), days, wins: ss.filter(x => x.game ? !!x.game.won : 'full' in x ? !!x.full : x.n > 0).length };
+  // wins: fights won (2.0); sessions of older versions count as before (a boss beaten, a calm round played to the end)
+  return { key: dayStr(ws), ws, we, mins: Math.round(secs / 60), days, wins: ss.filter(x => x.fight ? !!x.fight.won : x.game ? !!x.game.won : 'full' in x ? !!x.full : x.n > 0).length };
 }
-/** weekly goals of week `off` (0 = this week): practise on 5 days, beat last week's minutes, 3 wins (bosses beaten or calm
-    rounds to the end; the label follows the mode), all recaps of the week */
+/** weekly goals of week `off` (0 = this week): practise on 5 days, beat last week's minutes, win 5 fights, all recaps of the week */
 function weekGoals(off = 0) {
   const now = weekStats(off), last = weekStats(off - 1);
   const minGoal = Math.min(150, Math.max(45, Math.ceil(last.mins * 11 / 50) * 5)); // +10 %, in steps of 5 (whole numbers: no rounding slip)
   const goals = [
     { icon: '📅', text: 'An 5 Tagen mindestens 5 Minuten üben', have: now.days, need: 5 },
     { icon: '⏱️', text: `${minGoal} Minuten lernen`, sub: last.mins ? `Letzte Woche: ${last.mins} ${last.mins === 1 ? 'Minute' : 'Minuten'} – schaffst du mehr?` : null, have: now.mins, need: minGoal },
-    cur.prog.settings.play !== 'ruhig' ? { icon: '👑', text: '3 Bosse besiegen', have: now.wins, need: 3 } : { icon: '🏁', text: '3 Übungen bis zum Ende schaffen', have: now.wins, need: 3 },
+    { icon: '⚔️', text: '5 Kämpfe gewinnen', have: now.wins, need: 5 },
   ];
-  const recaps = Object.values(cur.packs).filter(pk => isDaily(pk) && examTs(pk.daily.date) >= now.ws.getTime() && examTs(pk.daily.date) < now.we.getTime());
+  const recaps = Object.values(cur.packs).filter(pk => isDaily(pk) && examTs(pk.daily.date) >= now.ws.getTime() && examTs(pk.daily.date) < now.we.getTime() && Q.questsOf(pk).length);
   // a past week counts only the recaps finished by its Sunday: one played later is practice, not a late cup
   const done = pk => cur.prog.dayStars[pk.id] && (off >= 0 || ((cur.prog.dayAt || {})[pk.id] || 0) < now.we.getTime());
   if (recaps.length) goals.push({ icon: '🏝️', text: 'Alle Tagesarbeiten dieser Woche', have: recaps.filter(done).length, need: recaps.length });
   return { goals, now, last, done: goals.every(x => x.have >= x.need) };
 }
-/** all weekly goals reached: once per week a cup and 10 crystals. Every week since the last check is settled, so a week
+/** all weekly goals reached: once per week a cup. Every week since the last check is settled, so a week
     finished in a session that was never closed (app swiped away on Sunday evening) is paid at the next start, also after
     a long break. The first check covers only its own week: weeks before version 1.2 had no weekly goals.
     Returns { keys: the weeks paid just now, now: this week's key } or null. */
@@ -657,18 +626,18 @@ function checkWeek() {
   for (let off = -back; off <= 0; off++) {
     const w = weekGoals(off);
     if (!w.done || g.weeks[w.now.key]) continue;
-    g.weeks[w.now.key] = 1; g.crystals += 10; paid.push(w.now.key);
+    g.weeks[w.now.key] = 1; paid.push(w.now.key);
   }
   const moved = g.weekSeen !== now; g.weekSeen = now;
   if (paid.length || moved) saveProg();
   return paid.length ? { keys: paid, now } : null;
 }
-/** what paid weeks say (checkWeek's answer): which week, and the crystals of all of them */
+/** what paid weeks say (checkWeek's answer): which week */
 function weekWin(res) {
   const n = res.keys.length, k = res.keys[0], thisWeek = res.keys.includes(res.now);
   const title = n > 1 ? `${n} Wochen mit allen Wochenzielen geschafft!` : thisWeek ? 'Alle Wochenziele geschafft!'
     : k === dayStr(weekStart(-1)) ? 'Du hast letzte Woche alle Wochenziele geschafft!' : `Du hast in der Woche vom ${fmtDate(k)} alle Wochenziele geschafft!`;
-  return { title: '🏆 ' + title, gems: `+${10 * n} 💎`, thisWeek, where: thisWeek ? 'schau in dein Profil.' : n > 1 ? 'die Pokale sind in deinem Profil.' : 'der Pokal ist in deinem Profil.' };
+  return { title: '🏆 ' + title, thisWeek, where: thisWeek ? 'schau in dein Profil.' : n > 1 ? 'die Pokale sind in deinem Profil.' : 'der Pokal ist in deinem Profil.' };
 }
 function records() {
   const days = cur.prog.days, ds = Object.keys(days).filter(k => days[k] >= 60).sort();
@@ -678,7 +647,7 @@ function records() {
     streak: best,
     right: Object.values(cur.prog.items).reduce((a, r) => a + (r.right || 0), 0) + (cur.prog.rightArch || 0), // archived recaps keep their count
     mins: Math.round(Object.values(days).reduce((a, x) => a + x, 0) / 60),
-    stars: Object.values(cur.prog.dayStars).reduce((a, x) => a + x, 0),
+    stars: Object.values(cur.prog.fights || {}).reduce((a, f) => a + (f.won ? f.stars || 1 : 0), 0),
   };
 }
 
@@ -687,12 +656,14 @@ const SUBJECT_ICON = { Latein: '🏛️', Deutsch: '✏️', Englisch: '💂', M
 const iconOf = subj => SUBJECT_ICON[subj] || '📘';
 function whenText(ex) { return !ex.date ? 'Datum noch offen' : ex.left === 0 ? 'heute!' : ex.left === 1 ? 'morgen' : `in ${ex.left} Tagen`; }
 function upcomingExams(packs) { return packs.map(pk => ({ pk, ex: activeExam(pk) })).filter(o => o.ex).sort((a, b) => (a.ex.date ? examTs(a.ex.date) : 9e15) - (b.ex.date ? examTs(b.ex.date) : 9e15)); }
-function focusEntries(pk) { return allEntries().filter(x => x.pack === pk && !x.item.more && inFocus(x)); }
+function focusEntries(pk) { return allEntries().filter(x => x.pack === pk && !x.item.more && inFocus(x) && Q.visible(x.pack, x.item)); }
+/** a fighter's round face (bad guy, boss, hero, helper), the emoji without graphics */
+function faceEl(id, cls) {
+  const s = id && G.faceSrc(id);
+  return s ? el('img', { class: 'face ' + (cls || 'sm'), src: s, alt: '' }) : el('span', { class: 'face emo ' + (cls || 'sm') }, G.emojiOf(id));
+}
 function viewHome() {
-  const p = profile(), now = Date.now(), base = allEntries().filter(x => !x.item.more);
-  const due = base.filter(x => x.rec && x.rec.seen && x.rec.due <= now).length;
-  const today = Math.round((cur.prog.days[dayStr()] || 0) / 60);
-  const st = cur.prog.settings, kampf = st.play !== 'ruhig';
+  const p = profile();
   const box = el('div', null,
     el('div', { class: 'topbar' }, avatarEl(p, () => go('me'), 'Mein Profil'),
       el('div', { class: 'spacer hello' }, 'Hallo ' + p.name + '!'),
@@ -703,67 +674,88 @@ function viewHome() {
       el('button', { class: 'btn-pri', onclick: () => withPin(() => go('import')) }, 'Paket importieren')));
     return box;
   }
-  const pts = G.pointsOpen();
+  const g = G.gs(), today = Math.round((cur.prog.days[dayStr()] || 0) / 60);
   add(box, el('div', { class: 'stats three' },
     el('div', { class: 'stat' }, el('b', null, '🔥 ' + streak()), el('span', { class: 'small muted' }, 'Tage in Folge')),
-    el('div', { class: 'stat' }, el('b', null, `${today}/15`), el('span', { class: 'small muted' }, 'Minuten heute')),
-    el('div', { class: 'stat' }, el('b', null, '🪙 ' + pts), el('span', { class: 'small muted' }, 'Punkte'))));
-  add(box, el('p'), el('button', { class: 'btn-pri btn-big today', onclick: () => startSession('today') }, kampf ? '⚔️ Heute dran' : 'Heute dran', due ? el('span', { class: 'badge' }, due + ' fällig') : null));
-  const seg = el('div', { class: 'seg mode' },
-    el('button', { class: kampf ? 'sel' : '', onclick: () => { st.play = 'kampf'; saveProg(); render(); } }, '⚔️ Kampf'),
-    el('button', { class: kampf ? '' : 'sel', onclick: () => { st.play = 'ruhig'; saveProg(); render(); } }, '📝 Ruhig'));
-  const heroBtn = kampf ? el('button', { class: 'btn-ghost btn-sm', onclick: () => G.heroPicker(() => render()) }, G.gs().hero ? 'Held: ' + ((G.heroList().find(h => h.id === G.gs().hero) || {}).name || '?') : 'Held wählen') : null;
-  add(box, el('div', { class: 'row' }, seg, el('span', { class: 'spacer' }), heroBtn));
-  const ents = allEntries(), todo = openDays();
-  if (todo.length) add(box, el('h2', null, '📅 Tagesarbeit'), el('div', { class: 'card daylist' }, todo.slice(0, 4).map(pk => dayRow(pk, ents, true)),
+    el('div', { class: 'stat' }, el('b', null, String(today)), el('span', { class: 'small muted' }, today === 1 ? 'Minute heute' : 'Minuten heute')),
+    el('div', { class: 'stat' }, el('b', null, '🪙 ' + G.pointsOpen()), el('span', { class: 'small muted' }, 'Punkte offen'))));
+  if (g.power) add(box, el('div', { class: 'card power' }, '⚡ Power-up bereit: Im nächsten Kampf hast du bei jeder Frage 25 % mehr Zeit!'));
+  // bad guys that are back, from every island
+  const back = subjects().flatMap(s => Q.rematches(s));
+  if (back.length) add(box, el('h2', null, '↻ Sie sind zurück!'), el('div', { class: 'card daylist' }, back.slice(0, 4).map(r => rematchRow(r, true)),
+    back.length > 4 ? el('p', { class: 'small muted' }, `… und ${back.length - 4} mehr auf den Inseln`) : null));
+  const todo = openDays();
+  if (todo.length) add(box, el('h2', null, '📅 Tagesarbeit'), el('div', { class: 'card daylist' }, todo.slice(0, 4).map(pk => dayRow(pk, true)),
     todo.length > 4 ? el('p', { class: 'small muted' }, `… und ${todo.length - 4} mehr auf den Inseln`) : null));
   add(box, el('h2', null, 'Deine Inseln'));
-  for (const subj of subjects()) {
-    const packs = packsOf(subj), items = base.filter(x => subjectOf(x.pack) === subj);
-    const next = upcomingExams(packs)[0];
-    const dueN = items.filter(x => x.rec && x.rec.seen && x.rec.due <= now).length;
-    const newN = items.filter(x => !(x.rec && x.rec.seen) && !isDaily(x.pack)).length;
-    const mist = ents.filter(x => subjectOf(x.pack) === subj && inMistake(x)).length;
-    const days = packs.filter(pk => isDaily(pk) && !cur.prog.dayStars[pk.id]).length;
-    const fitList = next ? focusEntries(next.pk) : items;
-    const fit = fitPct(fitList);
-    const archN = packs.length ? 0 : (cur.prog.dayArchive || []).filter(a => a.s === subj).length; // only archived days left
-    const pill = next ? el('span', { class: 'pill ' + (next.ex.left != null && next.ex.left <= 3 ? 'bad' : 'part') }, whenText(next.ex))
-      : days ? el('span', { class: 'pill part' }, '📅 ' + days + ' offen') : packs.some(pk => !isDaily(pk)) ? el('span', { class: 'pill' }, 'Grundwissen') : archN ? el('span', { class: 'pill' }, 'archiviert') : null;
-    add(box, el('button', { class: 'card subject', onclick: () => go('subject', subj) },
-      islandPic(subj),
-      el('div', { class: 'spacer' },
-        el('div', { class: 'row' }, el('b', { class: 'spacer' }, subj), pill),
-        archN ? null : el('div', { class: 'row fitrow' }, el('span', { class: 'small muted' }, next ? 'Test-Fit' : 'Sicher'), el('div', { class: 'bar spacer' }, el('div', { style: `width:${fit}%` })), el('b', { class: 'small' }, fit + '%')),
-        el('div', { class: 'small muted' }, archN ? `${archN} ${archN === 1 ? 'Tag' : 'Tage'} im Archiv` : [next ? next.ex.title : null, days ? days + (days === 1 ? ' Tagesarbeit' : ' Tagesarbeiten') : null, dueN ? dueN + ' fällig' : null, newN ? newN + ' neu' : null, mist ? mist + ' Fehler offen' : null].filter(Boolean).join(' · ') || 'Alles erledigt 👍'))));
-  }
-  // the profile: level, crystals and this week's goals at a glance
+  for (const subj of subjects()) add(box, islandCard(subj));
   // the app always starts here: pay a week finished in a session that was never closed
   const paidWeek = checkWeek();
-  if (paidWeek) { const w = weekWin(paidWeek); setTimeout(() => toast(`${w.title} ${w.gems}` + (w.thisWeek ? ' – ' + w.where : ''), 4000), 300); }
-  const w = weekGoals(), g = G.gs(), ok = w.goals.filter(x => x.have >= x.need).length;
+  if (paidWeek) { const w = weekWin(paidWeek); setTimeout(() => toast(w.title + (w.thisWeek ? ' – ' + w.where : ''), 4000), 300); }
+  const w = weekGoals(), ok = w.goals.filter(x => x.have >= x.need).length;
   add(box, el('button', { class: 'card me-teaser', onclick: () => go('me') }, avatarEl(p),
-    el('div', { class: 'spacer' }, el('b', null, kampf ? `Level ${G.heroLevel(g.xp)} · ${g.crystals} 💎` : 'Mein Profil'),
+    el('div', { class: 'spacer' }, el('b', null, 'Mein Profil'),
       el('div', { class: 'small muted' }, `Wochenziele: ${ok} von ${w.goals.length} geschafft`), el('div', { class: 'bar' }, el('div', { style: `width:${Math.round(100 * ok / w.goals.length)}%` }))),
     el('span', { class: 'go' }, '›')));
   return box;
 }
-/** topic rows of a pack. onlyExam: only the sections of the open test; others: only the sections outside it */
-function topicRows(pk, onlyExam, others) {
-  const ts = topicStats(pk), ex = activeExam(pk) && pk.exam;
-  const share = {};
-  if (onlyExam && ex) for (const x of allEntries()) if (x.pack === pk && !x.item.more) for (const t of x.item.topics) { const o = share[t] || (share[t] = { n: 0, f: 0 }); o.n++; if (inFocus(x)) o.f++; }
-  const rows = [];
-  for (const t of pk.topics || []) {
-    const s = ts[t.id]; if (!s) continue;
-    if (onlyExam && ex) { const isEx = (ex.topics || []).includes(t.id) || (share[t.id] && share[t.id].f / share[t.id].n >= 0.5); if (others ? isEx : !isEx) continue; }
-    const pct = Math.round(100 * s.fit / s.n);
-    const pill = !s.seen ? el('span', { class: 'pill' }, 'neu') : s.conf >= 0.8 ? el('span', { class: 'pill good' }, 'sicher') : s.wrong ? el('span', { class: 'pill bad' }, 'üben!') : el('span', { class: 'pill part' }, pct + '%');
-    rows.push(el('div', { class: 'topic', onclick: () => go('topic', pk.id + '|' + t.id) },
-      el('div', { class: 'name' }, t.title, el('div', { class: 'small muted' }, `${s.n} ${s.n === 1 ? 'Aufgabe' : 'Aufgaben'}${s.due ? ' · ' + s.due + ' fällig' : ''}`)),
-      el('div', { class: 'bar' }, el('div', { style: `width:${pct}%` })), pill));
-  }
-  return rows;
+function islandCard(subj) {
+  const packs = packsOf(subj), g = G.gs(), coins = g.coins[subj] || 0, hero = G.heroFor(subj);
+  const archN = packs.length ? 0 : (cur.prog.dayArchive || []).filter(a => a.s === subj).length; // only archived days left
+  const next = upcomingExams(packs)[0];
+  const recaps = openDays().filter(pk => subjectOf(pk) === subj).length;
+  const back = Q.rematches(subj).length;
+  const mist = allEntries().filter(x => subjectOf(x.pack) === subj && inMistake(x) && Q.visible(x.pack, x.item)).length; // hidden questions are no open mistakes
+  let qn = 0, qc = 0;
+  for (const pk of packs) for (const q of Q.questsOf(pk)) { qn++; if (Q.questState(pk, q).cleared) qc++; }
+  const pill = next ? el('span', { class: 'pill ' + (next.ex.left != null && next.ex.left <= 3 ? 'bad' : 'part') }, whenText(next.ex))
+    : recaps ? el('span', { class: 'pill part' }, '📅 ' + recaps + ' offen') : archN ? el('span', { class: 'pill' }, 'archiviert') : null;
+  return el('button', { class: 'card subject', onclick: () => go('subject', subj) },
+    islandPic(subj),
+    el('div', { class: 'spacer' },
+      el('div', { class: 'row' }, el('b', { class: 'spacer' }, subj), pill),
+      archN ? null : el('div', { class: 'row isl-hero' }, faceEl(hero, 'xs'), el('span', { class: 'small' }, G.nameOf(hero)), el('span', { class: 'spacer' }), el('b', { class: 'small' }, '🪙 ' + coins)),
+      el('div', { class: 'small muted' }, archN ? `${archN} ${archN === 1 ? 'Tag' : 'Tage'} im Archiv`
+        : [next ? `${next.ex.title}: Test-Fit ${fitPct(focusEntries(next.pk))} %` : null, qn ? `${qc}/${qn} Quests` : null, back ? `↻ ${back} zurück` : null,
+          mist ? mist + ' Fehler offen' : null].filter(Boolean).join(' · ') || 'Alles erledigt 👍')));
+}
+/** a bad guy that is back: tap = rematch with the questions that are due again */
+function rematchRow(r, withSubject) {
+  const foe = Q.foeFor(r.pack, r.q, r.q.fights.indexOf(r.f)), n = Math.max(r.due.length, Math.min(5, r.f.ids.length));
+  return el('button', { class: 'day back', onclick: () => startSession('rematch', [r.pack.id, r.q.id, r.f.id].join('#')) },
+    faceEl(foe), withSubject ? islandPic(subjectOf(r.pack), 'mini') : null,
+    el('div', { class: 'spacer' }, el('div', { class: 'small muted' }, [withSubject ? subjectOf(r.pack) : null, r.f.title, `${n} ${n === 1 ? 'Frage' : 'Fragen'}`].filter(Boolean).join(' · ')),
+      el('b', null, G.nameOf(foe) + ' ist zurück!')),
+    el('span', { class: 'go' }, '⚔️'));
+}
+/** one row of the recap timeline: date, title, stars or fights won; tap = its quest */
+function dayRow(pk, withSubject) {
+  const qs = Q.questsOf(pk), sts = qs.map(q => Q.questState(pk, q)), stars = cur.prog.dayStars[pk.id] || 0;
+  const nF = sts.reduce((a, s) => a + s.fights.length, 0), wonF = sts.reduce((a, s) => a + s.won, 0);
+  const nQ = qs.reduce((a, q) => a + q.fights.reduce((b, f) => b + f.ids.length, 0), 0);
+  const target = qs[sts.findIndex(s => !s.cleared)] || qs[0];
+  return el('button', { class: 'day ' + (stars ? 'done' : wonF ? 'half' : 'new'), onclick: () => { if (target) go('quest', pk.id + '#' + target.id); } },
+    el('span', { class: 'dot' }), withSubject ? islandPic(subjectOf(pk), 'mini') : null,
+    el('div', { class: 'spacer' }, el('div', { class: 'small muted' }, [dayLabel(pk.daily.date), withSubject ? subjectOf(pk) : null, `${nQ} ${nQ === 1 ? 'Frage' : 'Fragen'}`].filter(Boolean).join(' · ')),
+      el('b', null, pk.daily.title || pk.title)),
+    stars ? starsEl(stars) : el('span', { class: 'pill ' + (wonF ? 'part' : 'bad') }, wonF ? `${wonF}/${nF} Kämpfe` : 'neu'),
+    el('span', { class: 'go' }, stars ? '↻' : '⚔️'));
+}
+/** a quest on the island page: fights won, boss, coins still to win */
+function questRow(pk, q) {
+  const st = Q.questState(pk, q), nF = st.fights.length;
+  const coins = st.fights.reduce((a, f) => a + f.coins, 0) + (st.hasBoss ? st.bossCoins : 0);
+  const pill = st.cleared ? el('span', { class: 'pill good' }, '✓ geschafft') : st.bossOpen ? el('span', { class: 'pill bad' }, '👑 Endgegner!')
+    : st.won ? el('span', { class: 'pill part' }, `${st.won}/${nF}`) : el('span', { class: 'pill' }, 'neu');
+  return el('button', { class: 'quest', onclick: () => go('quest', pk.id + '#' + q.id) },
+    el('div', { class: 'spacer' }, el('b', null, q.title),
+      el('div', { class: 'small muted' }, [`${nF} ${nF === 1 ? 'Kampf' : 'Kämpfe'}`, st.hasBoss ? '👑 Endgegner' : null, coins ? `🪙 ${coins} zu holen` : '🪙 alle geholt'].filter(Boolean).join(' · '))),
+    pill, el('span', { class: 'go' }, '›'));
+}
+/** a quest belongs to the test when at least half of its questions are in the test's chapters or topics */
+function questInFocus(pk, q) {
+  const ids = q.fights.flatMap(f => f.ids), items = ids.map(id => pk.items.find(i => i.id === id)).filter(Boolean);
+  return items.filter(it => inFocus({ pack: pk, item: it })).length * 2 >= items.length;
 }
 function viewSubject() {
   const subj = viewArg, packs = packsOf(subj);
@@ -772,13 +764,27 @@ function viewSubject() {
   const box = el('div', null, topBack('Insel ' + subj));
   const isl = islandOf(subj);
   if (isl) add(box, el('div', { class: 'isle-head' }, el('img', { class: 'island big', src: isl.img, alt: '' })));
-  // daily recaps: one fight per school day, newest first; the archive keeps old ones as a line
-  const ents = allEntries(), days = packs.filter(isDaily).sort((a, b) => b.daily.date.localeCompare(a.daily.date));
+  // the hero ladder of this island: more coins here, more heroes
+  const g = G.gs(), coins = g.coins[subj] || 0, heroes = G.roster('hero'), rank = Math.min(Q.heroRank(coins), heroes.length), hero = G.heroFor(subj);
+  const lad = el('div', { class: 'card ladder' }, el('div', { class: 'row' }, faceEl(hero, 'md'),
+    el('div', { class: 'spacer' }, el('b', null, G.nameOf(hero)), el('div', { class: 'small muted' }, `🪙 ${coins} ${coins === 1 ? 'Münze' : 'Münzen'} auf dieser Insel`)),
+    heroes.length > 1 ? el('button', { class: 'btn-sm', onclick: () => G.heroPicker(subj, () => render()) }, 'Held wählen') : null));
+  if (heroes.length > 1 && rank < heroes.length) {
+    const a = Q.heroCost(rank), b = Q.heroCost(rank + 1);
+    add(lad, el('div', { class: 'bar' }, el('div', { style: `width:${Math.round(100 * (coins - a) / (b - a))}%` })),
+      el('div', { class: 'small muted' }, `Held ${rank} von ${heroes.length} · noch ${b - coins} 🪙 bis zum nächsten Helden`));
+  } else if (heroes.length > 1) add(lad, el('div', { class: 'small' }, `Alle ${heroes.length} Helden freigeschaltet! 🎉`));
+  if (packs.length) add(box, lad);
+  // bad guys that are back
+  const back = Q.rematches(subj);
+  if (back.length) add(box, el('h3', null, '↻ Sie sind zurück!'), el('div', { class: 'card daylist' }, back.map(r => rematchRow(r))));
+  // daily recaps: one quest per school day, newest first; the archive keeps old ones as a line
+  const days = packs.filter(isDaily).sort((a, b) => b.daily.date.localeCompare(a.daily.date));
   if (days.length || arch.length) {
     const tl = el('div', { class: 'card daylist timeline' }, el('h3', null, '📅 Tagesarbeit'),
-      el('p', { class: 'small muted' }, `Was ihr in der Schule gemacht habt: ${cur.prog.settings.play !== 'ruhig' ? 'ein Kampf' : 'eine Übung'} pro Tag. Drei Sterne, wenn alles sitzt!`));
+      el('p', { class: 'small muted' }, 'Was ihr in der Schule gemacht habt. Drei Sterne, wenn alles sitzt!'));
     const older = el('div', { class: days.length ? 'hidden' : '' }), SHOW = 6; // only archived days: show them open
-    days.forEach((pk, i) => add(i < SHOW ? tl : older, dayRow(pk, ents)));
+    days.forEach((pk, i) => add(i < SHOW ? tl : older, dayRow(pk)));
     for (const a of arch) add(older, el('div', { class: 'day arch' }, el('span', { class: 'dot' }),
       el('div', { class: 'spacer' }, el('div', { class: 'small muted' }, dayLabel(a.d) + ' · archiviert'), el('b', null, a.t)), a.st ? starsEl(a.st) : null));
     const nOld = Math.max(0, days.length - SHOW) + arch.length;
@@ -787,54 +793,40 @@ function viewSubject() {
     add(box, tl);
   }
   if (!packs.length) return box; // only archived days left: nothing to practise here
+  // tests: countdown, Test-Fit, the test's quests; the rest of the pack stays reachable
   const upcoming = upcomingExams(packs);
   for (const { pk, ex } of upcoming) {
-    const focus = focusEntries(pk), fit = fitPct(focus);
+    const focus = focusEntries(pk), fit = fitPct(focus), qs = Q.questsOf(pk);
+    const mine = qs.filter(q => questInFocus(pk, q)), other = qs.filter(q => !mine.includes(q));
     add(box, el('div', { class: 'card exam' }, el('div', { class: 'muted small' }, ex.title + ' · ' + pk.title), el('b', { class: 'big' }, whenText(ex)),
       ex.date ? el('div', { class: 'small muted' }, fmtDate(ex.date)) : null,
       el('div', { class: 'row fitrow' }, el('span', { class: 'small' }, 'Test-Fit'), el('div', { class: 'bar spacer' }, el('div', { style: `width:${fit}%` })), el('b', null, fit + '%')),
-      el('p', { class: 'small' }, `${focus.filter(isFit).length} von ${focus.length} Aufgaben sitzen (zuletzt richtig, mindestens 2× geübt).`),
-      el('button', { class: 'btn-big light', onclick: () => startSession('pack', pk.id) }, (cur.prog.settings.play !== 'ruhig' ? '⚔️ ' : '') + 'Für den Test üben')));
-    const rows = topicRows(pk, true);
-    if (rows.length) add(box, el('h3', null, 'Abschnitte für den Test'), el('div', { class: 'card' }, rows));
-    const other = topicRows(pk, true, true); // the rest of the pack stays reachable
+      el('p', { class: 'small' }, `${focus.filter(isFit).length} von ${focus.length} Fragen sitzen (zuletzt richtig, mindestens 2× geübt).`),
+      el('div', { class: 'quests' }, mine.map(q => questRow(pk, q)))));
     if (other.length) {
       const label = 'Weitere Abschnitte' + (upcoming.length > 1 ? ' – ' + pk.title : '');
-      const c = el('div', { class: 'card hidden' }, other);
+      const c = el('div', { class: 'card quests hidden' }, other.map(q => questRow(pk, q)));
       add(box, el('button', { class: 'btn-ghost', onclick: e => { c.classList.toggle('hidden'); e.currentTarget.textContent = (c.classList.contains('hidden') ? '▸ ' : '▾ ') + label; } }, '▸ ' + label), c);
     }
   }
   const basics = packs.filter(pk => !pk.exam && !isDaily(pk));
-  if (basics.length) add(box, el('h2', null, 'Grundwissen'));
-  for (const pk of basics) {
-    const items = allEntries().filter(x => x.pack === pk && !x.item.more), fit = fitPct(items);
-    add(box, el('div', { class: 'card' }, el('b', null, pk.title),
-      el('div', { class: 'row fitrow' }, el('span', { class: 'small muted' }, 'Sicher'), el('div', { class: 'bar spacer' }, el('div', { style: `width:${fit}%` })), el('b', { class: 'small' }, fit + '%')),
-      el('button', { class: 'btn-pri', onclick: () => startSession('pack', pk.id) }, (cur.prog.settings.play !== 'ruhig' ? '⚔️ ' : '') + 'Üben'),
-      el('div', { class: 'topics' }, topicRows(pk, false))));
-  }
-  // mistakes
-  const mist = allEntries().filter(x => subjectOf(x.pack) === subj && inMistake(x)).length;
+  if (basics.length) add(box, el('h2', null, 'Grundwissen'), el('div', { class: 'card quests' }, basics.flatMap(pk => Q.questsOf(pk).map(q => questRow(pk, q)))));
+  // mistakes: one fight with the questions answered wrong last time, plus training for the mistake types
+  const mist = allEntries().filter(x => subjectOf(x.pack) === subj && inMistake(x) && Q.visible(x.pack, x.item)).length; // hidden questions are no open mistakes
   const types = fehlerStats(subj);
   const fc = el('div', { class: 'card fehler' }, el('h3', null, '🎯 Meine Fehler besiegen'),
-    el('p', { class: 'small' }, mist === 1 ? '1 Aufgabe hast du zuletzt falsch gemacht. Wenn du sie zweimal hintereinander schaffst, ist sie besiegt.'
-      : mist ? `${mist} Aufgaben hast du zuletzt falsch gemacht. Wenn du sie zweimal hintereinander schaffst, sind sie besiegt.`
+    el('p', { class: 'small' }, mist === 1 ? '1 Frage hast du zuletzt falsch beantwortet. Wenn du sie zweimal hintereinander schaffst, ist sie besiegt.'
+      : mist ? `${mist} Fragen hast du zuletzt falsch beantwortet. Wenn du sie zweimal hintereinander schaffst, sind sie besiegt.`
       : types.length ? 'Gerade keine offenen Fehler. Trainiere trotzdem deine Fehler-Typen.' : 'Gerade keine offenen Fehler – super!'));
   if (types.length) add(fc, el('div', { class: 'small muted' }, 'Deine Fehler-Typen (tippen für die Regel):'),
     el('div', { class: 'row wrap types' }, types.slice(0, 6).map(t => el('button', { class: 'btn-sm ftype', onclick: () => showFehler(subj, t) }, t.f.title || t.id, t.open ? el('span', { class: 'badge' }, t.open) : null, t.tests ? el('span', { class: 'badge test' }, t.tests + '× Test') : null))));
-  add(fc, el('button', { class: 'btn-pri btn-big', disabled: !mist && !types.length, onclick: () => startSession('mistakes', subj) }, 'Fehler besiegen' + (mist ? ` (${mist})` : '')));
+  add(fc, el('button', { class: 'btn-pri btn-big', disabled: !mist && !types.length, onclick: () => startSession('mistakes', subj) }, '⚔️ Fehler besiegen' + (mist ? ` (${Math.min(mist, 12)})` : '')));
   add(box, fc);
-  // more
-  const more = allEntries().filter(x => subjectOf(x.pack) === subj && x.item.more);
-  const doneM = more.filter(x => x.rec && x.rec.right > 0).length;
-  add(box, el('div', { class: 'card more' }, el('h3', null, '🚀 Gib mir mehr'),
-    more.length ? el('p', { class: 'small' }, `Extra-Aufgaben zum Weiterdenken: ${doneM} von ${more.length} geschafft. Im Kampf-Modus sind sie die Bosse.`) : el('p', { class: 'small muted' }, 'Für dieses Fach gibt es noch keine Extra-Aufgaben.'),
-    more.length ? el('button', { class: 'btn-big', onclick: () => startSession('more', subj) }, 'Gib mir mehr') : null));
   const past = packs.filter(pk => pk.exam && !activeExam(pk));
   if (past.length) {
-    const list = el('div', { class: 'card hidden' }, past.map(pk => el('div', { class: 'list-item' },
-      el('div', { class: 'spacer' }, el('b', null, pk.exam.title || pk.title), el('div', { class: 'small muted' }, `${fmtDate(examDateOf(pk))} · ${pk.title} · Test-Fit ${fitPct(focusEntries(pk))}%`)),
-      el('button', { class: 'btn-sm', onclick: () => startSession('pack', pk.id) }, 'Üben'))));
+    const list = el('div', { class: 'card quests hidden' }, past.map(pk => el('div', null,
+      el('div', { class: 'small muted' }, `${pk.exam.title || pk.title} · ${fmtDate(examDateOf(pk))} · Test-Fit ${fitPct(focusEntries(pk))}%`),
+      Q.questsOf(pk).map(q => questRow(pk, q)))));
     add(box, el('button', { class: 'btn-ghost', onclick: e => { list.classList.toggle('hidden'); e.currentTarget.textContent = (list.classList.contains('hidden') ? '▸ ' : '▾ ') + `Frühere Tests (${past.length})`; } }, `▸ Frühere Tests (${past.length})`), list);
   }
   return box;
@@ -846,33 +838,80 @@ function showFehler(subj, t) {
   if (f.examples && f.examples.length) add(body, el('p', { class: 'small muted' }, t.tests ? 'Beispiele aus deinen Tests:' : 'Beispiele:'),
     el('div', { class: 'ex' }, f.examples.slice(0, 3).map(x => typeof x === 'string' ? el('div', null, '• ' + x) : el('div', null, el('s', { class: 'muted' }, x.wrong), ' → ', el('b', null, x.right)))));
   add(body, el('p', { class: 'small muted' }, [t.open ? `${t.open}× gerade offen` : null, t.tests ? `${t.tests}× in echten Tests` : null].filter(Boolean).join(' · ')));
-  add(body, el('button', { class: 'btn-pri btn-big', onclick: () => { closeModal(); startSession('fehlerart', subj + '|' + t.id); } }, 'Genau das trainieren'));
+  add(body, el('button', { class: 'btn-pri btn-big', onclick: () => { closeModal(); startSession('fehlerart', subj + '|' + t.id); } }, '⚔️ Genau das trainieren'));
   modal(body);
 }
-function viewTopic() {
-  const arg = String(viewArg), [pid, tid] = arg.includes('|') ? arg.split('|') : [null, arg];
-  const pk = pid ? cur.packs[pid] : null;
-  const ts = topicStats(pk)[tid] || { n: 0, conf: 0, safe: 0, seen: 0, fit: 0 };
-  const t = topicObj(tid, pk);
-  const bar = el('div', { class: 'topbar' }, el('button', { class: 'btn-ghost', onclick: () => pk ? go('subject', subjectOf(pk)) : go('home') }, '← Zurück'), el('h1', { class: 'spacer', style: 'font-size:1.2rem' }, t ? t.title : tid));
-  return el('div', null, bar,
-    el('div', { class: 'card' }, el('p', null, `${ts.n} ${ts.n === 1 ? 'Aufgabe' : 'Aufgaben'} · ${ts.seen} geübt · ${ts.fit} sitzen · ${ts.safe} ganz sicher`), el('div', { class: 'bar' }, el('div', { style: `width:${ts.n ? Math.round(100 * ts.fit / ts.n) : 0}%` }))),
-    el('button', { class: 'btn-pri btn-big', onclick: () => startSession('topic', arg) }, (cur.prog.settings.play !== 'ruhig' ? '⚔️ ' : '') + 'Dieses Thema üben'), el('p'),
-    el('button', { class: 'btn-big', onclick: () => showSheet(tid, pk) }, (t && t.sheet) ? 'Merkblatt ansehen' : 'Wortliste ansehen'));
+/** a quest: its fights in order (bad guy, questions, coins, stars), the boss at the end */
+function viewQuest() {
+  const [pid, qid] = String(viewArg).split('#'), fd = Q.find(pid, qid);
+  if (!fd) { setTimeout(() => go('home')); return el('div'); }
+  const { pack, q } = fd, subj = subjectOf(pack), st = Q.questState(pack, q), ex = activeExam(pack);
+  const box = el('div', null, el('div', { class: 'topbar' }, el('button', { class: 'btn-ghost', onclick: () => go('subject', subj) }, '← ' + subj),
+    el('h1', { class: 'spacer', style: 'font-size:1.2rem' }, q.title)));
+  const sub = [isDaily(pack) ? '📅 ' + dayLabel(pack.daily.date) : null, pack.title !== q.title ? pack.title : null, ex && questInFocus(pack, q) ? `${ex.title} ${whenText(ex)}` : null].filter(Boolean).join(' · ');
+  if (sub) add(box, el('p', { class: 'small muted' }, sub));
+  // the next step at the top
+  const nextF = st.fights.find(f => !f.won);
+  if (nextF) add(box, primaryBtn(`⚔️ Kampf ${st.fights.indexOf(nextF) + 1}: ${nextF.title}`, () => startSession('fight', [pid, qid, nextF.id].join('#'))));
+  else if (st.bossOpen && !st.bossWon) add(box, primaryBtn('👑 Auf zum Endgegner!', () => startSession('boss', pid + '#' + qid)));
+  else add(box, el('div', { class: 'card center' }, el('b', null, '🏆 Quest geschafft!'), el('p', { class: 'small muted' }, 'Du kannst jeden Kampf nochmal spielen – für mehr Sterne und die Münzen, die noch fehlen.')));
+  const list = el('div', { class: 'card fights' });
+  st.fights.forEach((f, i) => {
+    // a merged fight has several topics: the first one with a rule sheet
+    const tid = (f.topics || [f.topic]).find(x => { const o = topicObj(x, pack); return o && o.sheet; }) || f.topic;
+    const foe = Q.foeFor(pack, q, i), t = topicObj(tid, pack);
+    const sheet = (t && t.sheet) || f.ids.some(id => { const it = pack.items.find(x => x.id === id); return it && it.type === 'vocab'; });
+    const start = () => startSession(f.back ? 'rematch' : 'fight', [pid, qid, f.id].join('#'));
+    add(list, el('div', { class: 'fight' + (f.won ? ' won' : '') + (f.back ? ' back' : '') },
+      el('span', { class: 'num' }, String(i + 1)), faceEl(foe),
+      el('div', { class: 'spacer', onclick: start }, el('b', null, f.title),
+        el('div', { class: 'small muted' }, f.won ? starsEl(f.stars) : null, f.won ? ' ' : null, [G.nameOf(foe), `${f.ids.length} ${f.ids.length === 1 ? 'Frage' : 'Fragen'}`, f.coins ? `🪙 ${f.coins}` : '🪙 ✓', f.back ? '↻ ist zurück!' : null].filter(Boolean).join(' · '))),
+      sheet ? el('button', { class: 'btn-sm', 'aria-label': 'Merkblatt', onclick: () => showSheet(tid, pack) }, '📖') : null,
+      el('button', { class: 'btn-sm' + (f.won && !f.back ? '' : ' btn-pri'), 'aria-label': 'Kämpfen', onclick: start }, f.back ? '↻' : '⚔️')));
+  });
+  if (st.hasBoss) {
+    const boss = Q.bossFor(pack, q), br = Q.bossRec(pack, q.id) || {};
+    add(list, el('div', { class: 'fight boss' + (st.bossOpen ? '' : ' locked') + (br.won ? ' won' : '') },
+      el('span', { class: 'num' }, '👑'), faceEl(boss),
+      el('div', { class: 'spacer' }, el('b', null, 'Endgegner: ' + G.nameOf(boss)),
+        el('div', { class: 'small muted' }, st.bossOpen ? ['Extra-Fragen zum Weiterdenken', br.won ? (st.bossCoins ? `🪙 ${st.bossCoins}` : '🪙 ✓') : '👑 +10 🪙 beim ersten Sieg'].join(' · ')
+          : `🔒 Erst alle ${st.fights.length} ${st.fights.length === 1 ? 'Kampf' : 'Kämpfe'} gewinnen`, br.won ? el('div', null, starsEl(br.stars || 1)) : null)),
+      el('button', { class: 'btn-sm' + (st.bossOpen && !br.won ? ' btn-pri' : ''), disabled: !st.bossOpen, 'aria-label': 'Endgegner', onclick: () => startSession('boss', pid + '#' + qid) }, st.bossOpen ? '⚔️' : '🔒')));
+  }
+  add(box, list);
+  return box;
 }
 
-/* ------------------------------------------------------------------ view: my profile (hero, goals, records, shop) */
+/* ------------------------------------------------------------------ view: my profile (picture, helper, heroes, goals, records) */
 function viewMe() {
-  const p = profile(), g = G.gs(), kampf = cur.prog.settings.play !== 'ruhig';
-  const hero = G.heroList().find(h => h.id === g.hero), lv = G.heroLevel(g.xp), xpIn = g.xp % 300;
+  const p = profile(), g = G.gs(), hid = p.helper || G.helperIds()[0];
   const box = el('div', null, topBack('Mein Profil'));
   add(box, el('div', { class: 'card me' },
-    el('div', { class: 'row' }, avatarEl(Object.assign({}, p, { hero: g.hero })),
-      el('div', { class: 'spacer' }, el('div', { class: 'hello' }, p.name), el('div', { class: 'small muted' }, hero ? 'Dein Held: ' + hero.name : 'Noch kein Held gewählt')),
-      el('button', { class: 'btn-pri btn-sm', onclick: () => G.heroPicker(() => render()) }, hero ? 'Held wechseln' : 'Held wählen')),
-    el('div', { class: 'row fitrow' }, el('b', null, 'Level ' + lv), el('div', { class: 'bar spacer xp' }, el('div', { style: `width:${Math.round(100 * xpIn / 300)}%` })), el('span', { class: 'small muted' }, `${xpIn}/300 ⭐`)),
-    el('p', { class: 'small muted' }, `Noch ${300 - xpIn} Erfahrung bis Level ${lv + 1}. Erfahrung gibt es für richtige Antworten, schnelle Treffer und Bosse.`)));
-  // weekly goals (the reward is given once per week)
+    el('div', { class: 'row' }, avatarEl(p),
+      el('div', { class: 'spacer' }, el('div', { class: 'hello' }, p.name), el('div', { class: 'small muted' }, `🪙 ${Object.values(g.coins).reduce((a, b) => a + b, 0)} Münzen gesammelt`)),
+      el('button', { class: 'btn-sm', onclick: () => pictureModal(p) }, 'Bild ändern')),
+    hid ? el('div', { class: 'row' }, faceEl(hid, 'md'), el('div', { class: 'spacer small' }, 'Dein Helfer: ', el('b', null, G.nameOf(hid)), el('div', { class: 'muted' }, 'Er hilft dir beim Lernen: tippe ihn unten in der Frage an.')),
+      el('button', { class: 'btn-sm', onclick: () => helperPicker(p) }, 'Wählen')) : null));
+  // the hero of every island
+  const subs = subjects().filter(s => packsOf(s).length);
+  if (subs.length) {
+    const hc = el('div', { class: 'card' }, el('h3', null, '🦸 Deine Helden'), el('p', { class: 'small muted' }, 'Jede Insel hat ihre eigene Heldenleiter: Münzen auf der Insel schalten dort neue Helden frei.'));
+    for (const s of subs) {
+      const coins = g.coins[s] || 0, h = G.heroFor(s), n = G.roster('hero').length, rank = Math.min(Q.heroRank(coins), n);
+      add(hc, el('div', { class: 'list-item' }, islandPic(s, 'mini'), faceEl(h),
+        el('div', { class: 'spacer' }, el('b', null, s + ': ' + G.nameOf(h)), el('div', { class: 'small muted' }, `🪙 ${coins} · Held ${rank} von ${n}` + (rank < n && n > 1 ? ` · noch ${Q.heroCost(rank + 1) - coins} 🪙` : ''))),
+        n > 1 ? el('button', { class: 'btn-sm', onclick: () => G.heroPicker(s, () => render()) }, 'Wählen') : null));
+    }
+    add(box, hc);
+  }
+  // coins: how they went
+  const cs = g.coinStats;
+  add(box, el('div', { class: 'card' }, el('h3', null, '🪙 Deine Münzen'), el('div', { class: 'stats three coins' },
+    el('div', { class: 'stat' }, el('b', null, '🪙 ' + cs.got), el('span', { class: 'small muted' }, 'aus Fragen')),
+    el('div', { class: 'stat' }, el('b', null, '⏳ ' + cs.slow), el('span', { class: 'small muted' }, 'zu langsam')),
+    el('div', { class: 'stat' }, el('b', null, '😈 ' + cs.lost), el('span', { class: 'small muted' }, 'vom Gegner'))),
+    el('p', { class: 'small muted' }, `Offene Punkte: ${G.pointsOpen()} – Mama oder Papa tragen sie ein.`)));
+  // weekly goals (the cup comes once per week)
   const fresh = checkWeek(), w = weekGoals(), won = !!g.weeks[w.now.key], cups = Object.keys(g.weeks).length;
   const wc = el('div', { class: 'card goals' }, el('div', { class: 'row' }, el('h3', { class: 'spacer' }, '🎯 Wochenziele'), el('span', { class: 'small muted' }, 'bis Sonntag')));
   for (const x of w.goals) add(wc, el('div', { class: 'goal' + (x.have >= x.need ? ' ok' : '') },
@@ -881,49 +920,53 @@ function viewMe() {
     x.sub ? el('div', { class: 'small muted' }, x.sub) : null));
   const cupImg = G.lootImg('pokal');
   add(wc, el('div', { class: 'row cup' }, cupImg ? el('img', { src: cupImg, alt: '' }) : el('span', { class: 'big-emoji' }, '🏆'),
-    el('p', { class: 'small spacer' }, won ? 'Alle Wochenziele geschafft – der Wochen-Pokal und 10 💎 sind deine!' : 'Schaffst du alle Ziele bis Sonntag? Dann gibt es den Wochen-Pokal und 10 💎.',
+    el('p', { class: 'small spacer' }, won ? 'Alle Wochenziele geschafft – der Wochen-Pokal ist deiner!' : 'Schaffst du alle Ziele bis Sonntag? Dann gibt es den Wochen-Pokal.',
       cups ? el('b', null, ` Deine Pokale: ${cups}`) : null)));
-  if (fresh) { const fw = weekWin(fresh); toast(`${fw.title} ${fw.gems}`, 3500); G.sfx('win'); }
+  if (fresh) { toast(weekWin(fresh).title, 3500); G.sfx('win'); }
   add(box, wc);
   // records: only against yourself
   const r = records(), tile = (ico, n, label) => el('div', { class: 'stat' }, el('b', null, ico + ' ' + n), el('span', { class: 'small muted' }, label));
   add(box, el('h2', null, '📈 Deine Rekorde'), el('div', { class: 'stats three recs' },
-    tile('🔥', r.streak, 'Tage am Stück'), tile('⚡', g.bestCombo, 'beste Combo'), tile('👑', g.bosses, 'Bosse besiegt'),
-    tile('✅', r.right, 'richtige Antworten'), tile('⏱️', r.mins, 'Minuten gelernt'), tile('⭐', r.stars, 'Sterne (Tagesarbeit)')));
-  if (kampf) add(box, shopCard(), G.trophyCard());
+    tile('🔥', r.streak, 'Tage am Stück'), tile('⚡', g.bestRow, 'richtig in Folge'), tile('⚔️', g.fightWins, 'Kämpfe gewonnen'),
+    tile('👑', g.bossWins, 'Endgegner besiegt'), tile('✅', r.right, 'richtige Antworten'), tile('⏱️', r.mins, 'Minuten gelernt')));
   add(box, el('p'), el('button', { class: 'btn-big', onclick: () => go('profiles') }, 'Profil wechseln'));
   return box;
 }
-/** crystals from loot buy helpers for the fight */
-function shopCard() {
-  const g = G.gs();
-  const c = el('div', { class: 'card shop' }, el('div', { class: 'row' }, el('h3', { class: 'spacer' }, '💎 Schatzkammer'), el('b', { class: 'gems' }, g.crystals + ' 💎')),
-    el('p', { class: 'small muted' }, 'Besiegte Gegner lassen manchmal Beute fallen – tippe sie an! Hier tauschst du Kristalle gegen Hilfen für den Kampf.'));
-  for (const [k, price] of G.SHOP) {
-    const it = G.FOOD[k] || G.JOKER[k], can = g.crystals >= price && g.inv[k] < G.MAX_INV;
-    add(c, el('div', { class: 'list-item' }, el('span', { class: 'bagi' }, G.invLabel(k, '')),
-      el('div', { class: 'spacer' }, el('b', null, it.name), el('div', { class: 'small muted' }, it.tip || `+${it.hp} % Leben im Kampf`), el('div', { class: 'small' }, `In der Tasche: ${g.inv[k]} von ${G.MAX_INV}`)),
-      el('button', { class: 'btn-sm' + (can ? ' btn-pri' : ''), onclick: () => { if (G.buy(k)) { toast('Gekauft: ' + it.name); render(); } } }, price + ' 💎')));
-  }
-  return c;
+/** the profile picture: any hero, bad guy or boss face (with graphics), or an emoji */
+function picGrid(sel, onPick) {
+  const ids = G.hasAssets() ? [...G.roster('hero'), ...G.roster('bad'), ...G.roster('boss')].filter(id => G.faceSrc(id)) : [];
+  const grid = el('div', null);
+  const mark = b => grid.querySelectorAll('button').forEach(x => x.classList.toggle('sel', x === b));
+  if (ids.length) add(grid, el('div', { class: 'facegrid' }, ids.map(id => el('button', { class: id === sel.avatar ? 'sel' : '', 'aria-label': G.nameOf(id), onclick: e => { mark(e.currentTarget); onPick({ avatar: id }); } }, el('img', { src: G.faceSrc(id), alt: '' })))));
+  add(grid, el('div', { class: 'emoji-pick' }, EMOJI.map(e => el('button', { class: !sel.avatar && e === sel.emoji ? 'sel' : '', onclick: ev => { mark(ev.currentTarget); onPick({ avatar: null, emoji: e }); } }, e))));
+  return grid;
+}
+function pictureModal(p) {
+  modal(el('div', null, el('h2', null, 'Dein Bild'), picGrid(p, v => { Object.assign(p, v); saveMeta(); closeModal(); render(); })));
+}
+function helperPicker(p) {
+  const ids = G.helperIds();
+  modal(el('div', null, el('h2', null, 'Wähle deinen Helfer'), el('p', { class: 'small muted' }, 'Dein Helfer gibt dir Tipps und erklärt dir die Regeln.'),
+    el('div', { class: 'facegrid big' }, ids.map(id => el('button', { class: id === (p.helper || ids[0]) ? 'sel' : '', onclick: () => { p.helper = id; saveMeta(); closeModal(); render(); } },
+      el('img', { src: G.portraitSrc(id) || G.faceSrc(id), alt: '' }), el('span', { class: 'small' }, G.nameOf(id)))))));
 }
 
 /* ------------------------------------------------------------------ view: practice */
 function viewPractice() {
-  window.scrollTo(0, 0); // every new question starts at the top (Weiter, Später and restart only re-render)
-  if (S && S.game && S.i >= S.queue.length && G.canBoss(S)) G.toBoss(S);
-  if (!S || S.i >= S.queue.length) { if (S && S.game && S.game.phase === 'boss' && !S.game.won) S.game.fled = true; setTimeout(finishSession); return el('div'); }
+  window.scrollTo(0, 0); // every new question starts at the top
+  if (!S || !S.game) { setTimeout(() => go('home')); return el('div'); }
+  const Gm = S.game;
+  if (S.i >= S.queue.length) { setTimeout(finishSession); return el('div'); }
   const q = S.queue[S.i], entry = entryByKey(q.key);
   if (!entry) { S.queue.splice(S.i, 1); return viewPractice(); }
-  const total = S.queue.length;
-  const quit = el('button', { class: 'btn-ghost', onclick: () => { if (confirm('Übung beenden?')) finishSession(); }, 'aria-label': 'Beenden' }, '✕');
-  const wrap = el('div', null, S.game
-    ? el('div', { class: 'pbar game' }, quit, el('b', { class: 'spacer' }, `Level ${S.game.level} · ${S.game.stage.name}`),
-      el('button', { class: 'btn-ghost', 'aria-label': 'Ton an oder aus', onclick: e => { const m = !G.muted(); localStorage.setItem('lz.mute', m ? '1' : '0'); e.currentTarget.textContent = m ? '🔇' : '🔊'; } }, G.muted() ? '🔇' : '🔊'))
-    : el('div', { class: 'pbar' }, quit,
-      el('div', { class: 'bar' }, el('div', { style: `width:${Math.round(100 * S.i / total)}%` })), el('span', { class: 'small muted' }, `${S.i + 1}/${total}`)));
-  if (S.game) add(wrap, G.stage(S, entry, q));
-  const card = el('div', { class: 'card pop' });
+  // leaving a fight that is decided (won, escaped, K.O.) needs no question
+  const quit = el('button', { class: 'btn-ghost', onclick: () => { if (Gm.ended || Gm.ko || confirm('Kampf beenden? Er zählt dann als nicht gewonnen.')) finishSession(); }, 'aria-label': 'Beenden' }, '✕');
+  const sound = el('button', { class: 'btn-ghost', 'aria-label': 'Ton an oder aus', onclick: e => { const m = !G.muted(); localStorage.setItem('lz.mute', m ? '1' : '0'); e.currentTarget.textContent = m ? '🔇' : '🔊'; } }, G.muted() ? '🔇' : '🔊');
+  const wrap = el('div', null, el('div', { class: 'pbar game' }, quit,
+    el('div', { class: 'spacer ftitle' }, el('b', null, Gm.title || ''), el('div', { class: 'small muted' }, `Frage ${Math.min(Gm.answered.size + 1, Gm.n)} von ${Gm.n}`)), sound));
+  const [stageBox, bag] = G.stage(S);
+  add(wrap, stageBox, bag);
+  const card = el('div', { class: 'card pop qcard' });
   const footer = el('div', { class: 'footer' }, el('div', { class: 'inner' }));
   const fbBox = el('div');
   add(wrap, card, fbBox, footer);
@@ -935,17 +978,33 @@ function viewPractice() {
     eq: cur.eq[entry.pack.id],
     done: (result, info) => onDone(ctx, result, info || {}),
   };
-  const r = RENDER[entry.item.type];
-  r(ctx);
-  if (S.game) {
-    G.onQuestion(S, ctx);
-    // boss intro: answering waits until the boss is on the stage (a tap during the VS splash would play the moves under it)
-    const w = (S.game.introEnd || 0) - Date.now();
-    if (w > 0) { card.inert = ctx.footer.inert = true; setTimeout(() => { card.inert = ctx.footer.inert = false; }, w); }
-  }
-  // in the fight the new enemy walks in on the big stage first; the keyboard (slim stage) comes after
-  setTimeout(() => { const f = card.querySelector('input,textarea'); if (f && f.isConnected && !f.disabled && !isField(document.activeElement)) focusField(f); }, S.game ? (S.game.introMs || 650) : 60);
+  RENDER[entry.item.type](ctx);
+  const helper = G.helperBtn(() => helperTap(ctx)); helper.classList.add('keep');
+  add(card, helper);
+  const ready = G.onQuestion(S, ctx);
+  // answering waits for the VS screen, the entrance and the last answer's moves: it opens when the coin's time starts
+  const focusLater = () => { const f = card.querySelector('input,textarea'); if (f && f.isConnected && !f.disabled && !isField(document.activeElement)) focusField(f); };
+  if (Gm.waits) {
+    card.inert = ctx.footer.inert = true; card.classList.add('wait');
+    ready.then(() => { card.inert = ctx.footer.inert = false; card.classList.remove('wait'); focusLater(); });
+  } else setTimeout(focusLater, 60);
   return wrap;
+}
+/** the helper: before the answer the hint, after it the explanation, the rules of the mistake types and the whole rule */
+function helperTap(ctx) {
+  const { item, pack } = ctx.entry, nodes = [];
+  const sheetTopic = item.topics.find(t => { const o = topicObj(t, pack); return o && o.sheet; });
+  if (!ctx.answered) {
+    if (item.hint) { ctx.hinted = true; nodes.push(el('p', null, '💡 ', item.hint)); }
+    else nodes.push(el('p', null, 'Lies die Aufgabe ganz genau – du schaffst das!'));
+  } else {
+    if (item.explain) nodes.push(el('p', null, item.explain));
+    const fe = ctx.result === 'right' ? [] : (ctx.fe && ctx.fe.length ? ctx.fe : item.fehler || []);
+    for (const id of [...new Set(fe)]) { const f = fehlerartObj(id); if (f.rule) nodes.push(el('h4', null, f.title || id), md(f.rule)); }
+    if (!nodes.length) nodes.push(el('p', null, ctx.result === 'right' ? 'Richtig – stark gemacht!' : 'Schau dir die richtige Lösung genau an. Beim nächsten Mal klappt es!'));
+  }
+  if (sheetTopic) nodes.push(el('p'), el('button', { class: 'btn-sm', onclick: () => { closeModal(); showSheet(sheetTopic, pack); } }, '📖 Ganze Regel'));
+  G.helperModal(ctx.answered ? 'So geht es' : 'Tipp', nodes);
 }
 /** focus a field and keep it clear of the fixed footer and the sticky stage (html scroll-padding) */
 function focusField(f) { f.focus({ preventScroll: true }); f.scrollIntoView({ block: 'nearest' }); }
@@ -968,8 +1027,8 @@ window.addEventListener('resize', () => { kbUpdate(); const a = document.activeE
 function setFooter(ctx, buttons) { ctx.footer.innerHTML = ''; add(ctx.footer, ...buttons); }
 function primaryBtn(label, fn, disabled) { return el('button', { class: 'btn-pri btn-big', onclick: fn, disabled }, label); }
 function hintBtn(ctx) {
-  const h = ctx.entry.item.hint; if (!h) return null;
-  return el('button', { onclick: e => { ctx.hinted = true; e.currentTarget.disabled = true; add(ctx.card, el('div', { class: 'hint' }, '💡 ', h)); } }, '💡 Tipp');
+  if (!ctx.entry.item.hint) return null;
+  return el('button', { onclick: () => helperTap(ctx) }, '💡 Tipp');
 }
 function kindLabel(item, pack) {
   const k = item.kind || { vocab: 'Wortschatz', typed: 'Aufgabe', choice: Array.isArray(item.answer) ? 'Mehrfachauswahl' : 'Auswahl', kasus: 'Kasus und Numerus', cloze: 'Lückentext', fix: 'Fehlerjagd', sentence: item.latin ? 'Übersetzen' : 'Schreiben', dictation: 'Diktat' }[item.type];
@@ -986,27 +1045,20 @@ function textInput(ctx, placeholder, onEnter, multiline) {
 function onDone(ctx, result, info) {
   const { entry, q } = ctx;
   const sec = Math.min((Date.now() - S.itemStart) / 1000, 90); addSeconds(sec);
-  if (result === 'seen') { // study card
+  if (result === 'seen') { // study card: the word comes as a question right after it, or two questions later
     const rec = getRec(entry.key); rec.intro = true; saveProg();
-    const follow = Object.assign({ key: entry.key, mode: info.known ? 'one' : 'mc' }, q.boss ? { boss: true } : {});
-    S.queue.splice(Math.min(S.i + (info.known ? 1 : 3), S.queue.length), 0, follow);
+    S.queue.splice(Math.min(S.i + (info.known ? 1 : 3), S.queue.length), 0, Object.assign({}, q, { mode: info.known ? 'one' : 'mc' }));
     S.i++; render(); return;
   }
-  S.answered = S.i; // this question has its answer (finishSession: leaving on the last feedback still counts as finished)
-  // right again before it is due (a boss that repeats this fight's question, a recap played twice): it counts, but no step up the boxes
-  const noStep = result === 'right' && !!((q.replay || S.mode === 'day') && entry.rec && entry.rec.seen && entry.rec.due > Date.now());
+  ctx.answered = true; ctx.result = result; ctx.fe = info.fehler;
+  // every question is asked once per fight; a wrong one is due at once and comes back in a rematch or the mistakes fight.
+  // Right before it is due (a fight played again, a rematch's filler, a boss replay): it counts, but no step up the boxes
+  const noStep = result === 'right' && (!!q.replay || !!(entry.rec && entry.rec.seen && entry.rec.due > Date.now()));
   applyResult(entry, result, info.answer, info.fehler, noStep);
   if (result === 'right') S.right++; else if (result === 'partial') S.partial++; else { S.wrong++; if (!S.wrongKeys.includes(entry.key)) S.wrongKeys.push(entry.key); }
-  if (S.mode === 'day' && entry.pack.id === S.arg && !q.boss) { S.dn = (S.dn || 0) + 1; if (result === 'right') S.dr = (S.dr || 0) + 1; }
-  // asked again later: wrong answers up to twice; in the boss fight every miss, so the fight ends in a win or a K.O.
-  const inBoss = S.game && S.game.phase === 'boss';
-  const again = result !== 'right' && (inBoss || (result === 'wrong' && (q.rep || 0) < 2));
-  if (again) S.queue.splice(Math.min(S.i + 3, S.queue.length), 0, Object.assign({ key: entry.key, rep: (q.rep || 0) + 1 }, q.boss ? { boss: true } : {}, q.replay ? { replay: true } : {}));
   saveProg();
-  const gr = S.game ? G.onAnswer(S, ctx, result, Object.assign({}, info, { again })) : null;
-  // the outcome is decided (boss won, or the last question answered and nothing comes back): book it now
-  const last = S.i === S.queue.length - 1;
-  if ((gr && gr.bossWon) || (!S.game && last) || (S.game && gr && !gr.heroKo && last && S.game.phase === 'grunts' && !G.canBoss(S))) bookSession(true);
+  const gr = G.onAnswer(S, ctx, result, info);
+  if (gr.ended) bookSession(true); // decided: booked now, so closing the app on this screen loses nothing
   showFeedback(ctx, result, info, gr);
 }
 function showFeedback(ctx, result, info, gr) {
@@ -1036,7 +1088,7 @@ function showFeedback(ctx, result, info, gr) {
   add(fb, tools);
   ctx.fb.innerHTML = ''; add(ctx.fb, fb);
   if (gr && gr.heroKo) { setFooter(ctx, G.koActions(S)); setTimeout(() => fb.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 900); return; }
-  const next = gr && gr.bossWon ? primaryBtn('🏆 Beute ansehen', () => finishSession()) : primaryBtn('Weiter', () => { S.i++; render(); });
+  const next = gr && gr.ended ? primaryBtn(gr.won ? '🏆 Zur Beute' : 'Weiter', () => finishSession()) : primaryBtn('Weiter', () => { S.i++; render(); });
   setFooter(ctx, [next]);
   next.focus({ preventScroll: true });
   // in the fight the gaps flash one by one with their moves: show the solution box after that
@@ -1061,6 +1113,7 @@ RENDER.vocab = ctx => {
     else if (rec.box >= 4 && item.meanings.length > 1) mode = 'all';
     else mode = 'one';
   }
+  ctx.mode = mode; // the coin's time depends on the form of the question
   const head = [el('div', { class: 'kind' }, kindLabel(item, pack) + (item.tag ? ' · ' + item.tag : '')), el('div', { class: 'term' }, item.term), item.gram ? el('div', { class: 'gram' }, item.gram) : null];
   if (mode === 'study') {
     ctx.study = true;
@@ -1236,6 +1289,7 @@ RENDER.sentence = ctx => {
   const { item, pack } = ctx.entry, rec = ctx.entry.rec;
   const tilesOk = item.tiles !== false && (item.latin || item.tiles === true);
   const mode = ctx.q.mode || (tilesOk && (!rec || rec.box < 2) ? 'tiles' : 'typed');
+  ctx.mode = mode;
   add(ctx.card, el('div', { class: 'kind' }, kindLabel(item, pack)), item.latin ? el('div', { class: 'latin' }, item.latin) : el('div', { class: 'prompt' }, item.prompt), item.context ? el('div', { class: 'context' }, item.context) : null);
   const finishCheck = given => {
     const m = bestMatch(given, item.answers, { lang: 'de', strict: pack.lang === 'de' && ctx.strict, eq: ctx.eq });
@@ -1267,8 +1321,8 @@ RENDER.sentence = ctx => {
     if (!ta.value.trim()) { toast('Schreib einen vollständigen Satz.'); return; }
     const m = finishCheck(ta.value);
     if (!m) return;
-    // self check
-    ta.disabled = true;
+    // self check: the answer is in, so the coin's clock stops while the child compares
+    ta.disabled = true; if (S && S.game) G.pauseCoin(S);
     const free = !item.latin; // free answer (e.g. Kulturwissen): no word diff, content checklist
     const [g, e] = free ? [ta.value, el('b', null, m.answer)] : diffNodes(ta.value, m.answer);
     const checks = free
@@ -1315,34 +1369,55 @@ function speak(text, lang, force, rate) {
 
 /* ------------------------------------------------------------------ view: summary */
 function viewSummary() {
-  if (!S) return viewHome();
-  const n = S.right + S.wrong + S.partial, today = Math.round((cur.prog.days[dayStr()] || 0) / 60);
-  const won = S.game && S.game.won, fled = S.game && S.game.fled;
-  const box = el('div', null, el('div', { class: 'big-emoji' }, won ? '🏆' : S.wrong === 0 && n ? '🌟' : '💪'), el('h1', { class: 'center' }, won ? 'Level geschafft!' : fled ? 'Knapp vorbei!' : n ? 'Geschafft!' : 'Beendet'),
-    S.game ? G.summaryBlock(S) : null,
+  if (!S || !S.game) { S = null; return viewHome(); }
+  const Gm = S.game, today = Math.round((cur.prog.days[dayStr()] || 0) / 60);
+  const box = el('div', null, el('div', { class: 'big-emoji' }, Gm.won ? (Gm.kind === 'boss' ? '👑' : '🏆') : Gm.escaped ? '💨' : '💪'),
+    G.summaryBlock(S),
     el('div', { class: 'stats' }, el('div', { class: 'stat' }, el('b', null, S.right), el('span', { class: 'small muted' }, 'richtig')), el('div', { class: 'stat' }, el('b', null, S.wrong + S.partial), el('span', { class: 'small muted' }, 'noch üben'))),
     el('p', { class: 'center' }, `🔥 ${streak()} ${streak() === 1 ? 'Tag' : 'Tage'} in Folge · ${today} ${today === 1 ? 'Minute' : 'Minuten'} heute`));
-  // the stars of this run; the recap keeps its best run, so "again" aims one above that
-  const bestDay = S.dayStars ? Math.max(S.dayStars, cur.prog.dayStars[S.arg] || 0) : 0;
-  if (S.dayStars) add(box, el('div', { class: 'card center' }, el('div', { class: 'bigstars' }, starsEl(S.dayStars)),
-    el('p', null, S.dayStars === 3 ? 'Tagesarbeit perfekt – alles gewusst!' : bestDay === 3 ? 'Tagesarbeit geschafft! Deine beste Runde hatte 3 Sterne.' : `Tagesarbeit geschafft! Nochmal für ${bestDay + 1} Sterne?`)));
-  if (S.weekDone) { const w = weekWin(S.weekDone); add(box, el('div', { class: 'card center weekwin' }, el('b', null, w.title), el('p', null, `${w.gems} – ${w.where}`))); }
+  // a recap with every fight won: its stars (the lowest of its fights)
+  const pk = Gm.pid && cur.packs[Gm.pid];
+  if (Gm.won && pk && isDaily(pk) && cur.prog.dayStars[pk.id] && Q.questsOf(pk).every(q => Q.questState(pk, q).allWon)) {
+    const st = cur.prog.dayStars[pk.id];
+    add(box, el('div', { class: 'card center' }, el('div', { class: 'bigstars' }, starsEl(st)),
+      el('p', null, st === 3 ? 'Tagesarbeit perfekt – alles gewusst!' : 'Tagesarbeit geschafft! Spiel einen Kampf nochmal für mehr Sterne.')));
+  }
+  if (S.weekDone) { const w = weekWin(S.weekDone); add(box, el('div', { class: 'card center weekwin' }, el('b', null, w.title), el('p', null, w.where))); }
   if (S.wrongKeys.length) {
-    const c = el('div', { class: 'card' }, el('h3', null, 'Diese kommen bald wieder:'));
+    const c = el('div', { class: 'card' }, el('h3', null, 'Diese Fragen kommen wieder:'), el('p', { class: 'small muted' }, 'Im Rückkampf oder bei „Meine Fehler besiegen“.'));
     for (const k of S.wrongKeys) { const e = entryByKey(k); if (e) add(c, el('div', { class: 'list-item' }, el('div', { class: 'spacer pre' }, itemLabel(e.item), el('div', { class: 'small muted' }, correctLabel(e.item))))); }
     add(box, c);
   }
-  const back = () => { const m = S.mode, a = S.arg; S = null; if (m !== 'today') { const pk = m === 'pack' || m === 'day' ? cur.packs[a] : null; const subj = pk ? subjectOf(pk) : String(a || '').split('|')[0]; const tp = m === 'topic' && String(a).includes('|') ? cur.packs[String(a).split('|')[0]] : null; const s2 = tp ? subjectOf(tp) : subj; if (s2 && packsOf(s2).length) { go('subject', s2); return; } } go('home'); };
-  let again = S.game ? (won ? '⚔️ Nächstes Level' : '⚔️ Nochmal kämpfen') : 'Noch eine Runde', againFn = () => startSession(S.mode, S.arg), replay = null;
-  if (S.mode === 'day') { // a recap is one fight: after it comes the next open recap, else the same one again
-    const nx = S.dayStars && openDays().find(pk => pk.id !== S.arg), same = S.game ? '⚔️ Nochmal kämpfen' : 'Nochmal', arg = S.arg;
-    if (nx) {
-      again = (S.game ? '⚔️ ' : '') + 'Nächste Tagesarbeit: ' + subjectOf(nx); againFn = () => startSession('day', nx.id);
-      if (bestDay < 3) replay = el('button', { class: 'btn-big', onclick: () => startSession('day', arg) }, same); // more stars here first
-    } else again = same;
-  }
-  add(box, el('button', { class: 'btn-pri btn-big', onclick: againFn }, again), el('p'), replay, replay ? el('p') : null, el('button', { class: 'btn-big', onclick: back }, 'Fertig'));
+  const mode = S.mode, arg = S.arg;
+  const toQuest = Gm.pid && Q.find(Gm.pid, Gm.qid) ? () => { S = null; go('quest', Gm.pid + '#' + Gm.qid); } : null;
+  const toIsland = () => { S = null; if (packsOf(Gm.subj).length) go('subject', Gm.subj); else go('home'); };
+  const nx = Gm.won ? nextStep(Gm) : { label: '⚔️ Nochmal kämpfen', fn: () => startSession(mode, arg) };
+  if (nx) add(box, el('button', { class: 'btn-pri btn-big', onclick: nx.fn }, nx.label), el('p'));
+  add(box, el('button', { class: 'btn-big', onclick: toQuest || toIsland }, toQuest ? 'Zur Quest' : 'Zur Insel'));
   return box;
+}
+/** after a won fight: the quest's next fight, its boss, the next open recap or the next bad guy that is back */
+function nextStep(Gm) {
+  if (Gm.kind === 'fight' || Gm.kind === 'boss') {
+    const fd = Q.find(Gm.pid, Gm.qid);
+    if (fd) {
+      const st = Q.questState(fd.pack, fd.q), f = st.fights.find(x => !x.won);
+      if (f) return { label: '⚔️ Nächster Kampf: ' + f.title, fn: () => startSession('fight', [Gm.pid, Gm.qid, f.id].join('#')) };
+      if (st.bossOpen && !st.bossWon) return { label: '👑 Auf zum Endgegner!', fn: () => startSession('boss', Gm.pid + '#' + Gm.qid) };
+      const later = Q.questsOf(fd.pack).find(q => q.id !== fd.q.id && !Q.questState(fd.pack, q).cleared);
+      if (later && !isDaily(fd.pack)) return { label: '🗺️ Nächste Quest: ' + later.title, fn: () => { S = null; go('quest', fd.pack.id + '#' + later.id); } };
+    }
+    const pk = cur.packs[Gm.pid];
+    if (pk && isDaily(pk)) {
+      const nd = openDays().find(p => p.id !== pk.id), q = nd && Q.questsOf(nd)[0];
+      if (q) return { label: '📅 Nächste Tagesarbeit: ' + subjectOf(nd), fn: () => { S = null; go('quest', nd.id + '#' + q.id); } };
+    }
+  }
+  if (Gm.kind !== 'fehler') {
+    const r = Q.rematches(Gm.subj).find(x => !(x.pack.id === Gm.pid && x.f.id === Gm.fid));
+    if (r) return { label: '↻ ' + G.nameOf(Q.foeFor(r.pack, r.q, r.q.fights.indexOf(r.f))) + ' ist zurück!', fn: () => startSession('rematch', [r.pack.id, r.q.id, r.f.id].join('#')) };
+  }
+  return null;
 }
 function itemLabel(it) {
   return ({ vocab: it.term, typed: it.prompt + (it.context ? ' – ' + it.context : ''), choice: it.prompt + (it.context ? ' – ' + it.context : ''), kasus: `${it.word} (${it.sentence})`, cloze: it.text, fix: (it.latin ? it.latin + ' → ' : '') + it.wrong, sentence: it.latin || it.prompt, dictation: 'Diktat: ' + it.say })[it.type] || it.id;
@@ -1371,7 +1446,8 @@ function viewParent() {
   for (const pack of Object.values(cur.packs).filter(pk => !isDaily(pk))) {
     const d = examDateOf(pack) || '';
     const inp = el('input', { type: 'date', value: d, onchange: e => { cur.prog.exams[pack.id] = e.target.value || null; saveProg(); toast('Saved'); } });
-    add(exams, el('div', { class: 'list-item' }, el('div', { class: 'spacer' }, el('b', null, pack.title), el('div', { class: 'small muted' }, `${pack.items.length} items · version ${pack.version || '–'}${pack.exam ? ' · ' + (pack.exam.title || 'test') : ''}`),
+    const qs = Q.questsOf(pack), nf = qs.reduce((a, q) => a + q.fights.length, 0), nb = qs.filter(q => q.boss.length).length;
+    add(exams, el('div', { class: 'list-item' }, el('div', { class: 'spacer' }, el('b', null, pack.title), el('div', { class: 'small muted' }, `${pack.items.length} items · ${qs.length} ${qs.length === 1 ? 'quest' : 'quests'}, ${nf} fights, ${nb} ${nb === 1 ? 'boss' : 'bosses'} · version ${pack.version || '–'}${pack.exam ? ' · ' + (pack.exam.title || 'test') : ''}`),
       pack.exam ? el('div', { class: 'row' }, el('span', { class: 'small' }, 'Test date:'), inp) : null),
       removeBtn(pack)));
   }
@@ -1417,38 +1493,45 @@ function viewParent() {
   add(box, el('div', { class: 'card' }, el('h3', null, 'Report for Claude'), el('p', { class: 'small muted' }, 'Copy this and paste it into your Claude project to get a follow-up pack that drills the weak spots.'),
     el('button', { class: 'btn-pri', onclick: () => { const t = buildReport(); (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('Copied'), () => modal(el('div', null, el('h3', null, 'Report'), el('textarea', { style: 'min-height:50vh' }, t)))); } }, 'Copy report'),
     ' ', el('button', { onclick: () => modal(el('div', null, el('h3', null, 'Report'), el('textarea', { style: 'min-height:60vh' }, buildReport()))) }, 'Show')));
-  // settings
-  const len = el('select', { onchange: e => { cur.prog.settings.len = +e.target.value; saveProg(); } }, [10, 15, 20, 25, 30].map(v => el('option', { value: v, selected: cur.prog.settings.len === v }, v + ' items')));
-  const nm = el('select', { onchange: e => { cur.prog.settings.newMax = +e.target.value; saveProg(); } }, [3, 5, 8, 12, 15].map(v => el('option', { value: v, selected: cur.prog.settings.newMax === v }, v + ' new')));
-  add(box, el('div', { class: 'card' }, el('h3', null, 'Settings for ' + p.name), el('p', { class: 'small' }, 'Items per session (in fight mode: grunts before the boss)'), len, el('p', { class: 'small' }, 'Max. new items per session'), nm));
-  // fight mode
+  // fight settings
   const st = cur.prog.settings;
-  const sel = (key, opts) => el('select', { onchange: e => { st[key] = e.target.value; saveProg(); toast('Saved'); } }, opts.map(([v, l]) => el('option', { value: v, selected: st[key] === v }, l)));
-  const num = (key, max) => el('input', { type: 'number', min: 0, max, value: st[key], style: 'width:7em', onchange: e => { st[key] = Math.max(0, Math.min(max, Math.round(+e.target.value || 0))); saveProg(); toast('Saved'); } });
-  add(box, el('div', { class: 'card' }, el('h3', null, 'Fight mode for ' + p.name),
-    el('p', { class: 'small muted' }, 'Each question is an enemy. Right answer = hit, wrong answer = the hero loses 25 % health; at 0 the level starts again. 3 right in a row = a health pack. The boss at the end uses the "Gib mir mehr" extra items and drops points and loot. The child can switch between fight and calm mode on the home screen.'),
-    el('p', { class: 'small' }, 'Default mode'), sel('play', [['kampf', 'Fight (game)'], ['ruhig', 'Calm (classic)']]),
-    el('p', { class: 'small' }, 'Time pressure'), sel('zeit', [['aus', 'Off'], ['leicht', 'Easy: 1.6 × normal time'], ['normal', 'Test-like: 1.15 × normal time']]),
-    el('p', { class: 'small muted' }, 'Armour = the time budget of the level. It runs down while a question is open. When it is gone, health drops slowly. Time left at the boss becomes a shield. The child can push up to 3 hard questions to later, like in a real test.'),
-    el('p', { class: 'small' }, 'Boss questions'), sel('boss', [['more', 'Extra items (Gib mir mehr) – harder'], ['normal', 'Normal items (the ones with most mistakes)']]),
-    el('div', { class: 'row wrap' }, el('div', null, el('p', { class: 'small' }, 'Points per boss'), num('pts', 100)), el('div', null, el('p', { class: 'small' }, 'Max. points per day'), num('ptsDay', 500)))));
-  // chore points
-  const gm = G.gs(), open = G.pointsOpen();
+  const tf = el('select', { onchange: e => { st.tf = +e.target.value; saveProg(); toast('Saved'); } },
+    [[0.75, '× 0.75 (less time)'], [1, '× 1 (normal)'], [1.25, '× 1.25'], [1.5, '× 1.5'], [2, '× 2 (double time)']].map(([v, l]) => el('option', { value: v, selected: (+st.tf || 1) === v }, l)));
+  const fc2 = el('div', { class: 'card' }, el('h3', null, 'Fights for ' + p.name),
+    el('p', { class: 'small muted' }, 'Every question is one round against the bad guy. 70 % right wins the fight. Each question carries a coin until it is won once: right within the time = 1 coin = 1 Home Assistant point. The time depends on the kind of question; this factor makes it longer or shorter for this child.'),
+    el('p', { class: 'small' }, 'Time for the coin'), tf);
+  // German → foreign-language questions: per subject, off by default (only if a pack has such items)
+  const dirSubj = subjects().filter(sj => packsOf(sj).some(Q.hasDir));
+  if (dirSubj.length) {
+    add(fc2, el('p', { class: 'small' }, 'Questions where the child writes the foreign language from German:'));
+    for (const sj of dirSubj) add(fc2, el('label', { class: 'row check' }, el('input', { type: 'checkbox', checked: Q.dirOn(sj), onchange: e => { st.dirOn = Object.assign({}, st.dirOn, { [sj]: e.target.checked }); saveProg(); toast('Saved'); } }), el('span', null, `${sj}: German → ${sj} questions ${Q.dirOn(sj) ? 'on' : 'off'}`)));
+    add(fc2, el('p', { class: 'small muted' }, 'Switch on only if the class translates in this direction. The fights keep their bad guys; they just get these questions added.'));
+  }
+  add(box, fc2);
+  // coins and chore points
+  const gm = G.gs(), open = G.pointsOpen(), cs = gm.coinStats;
   const pc = el('div', { class: 'card' }, el('h3', null, 'Chore points (Home Assistant)'),
-    el('p', null, el('b', { style: 'font-size:1.4rem' }, open + ' points'), ' not yet added', el('span', { class: 'small muted' }, ` · today ${G.pointsToday()} of max ${st.ptsDay}`)),
-    open > 0 ? el('button', { class: 'btn-pri', onclick: () => { if (confirm(`Mark ${open} points as added in Home Assistant?`)) { gm.points.paid += open; saveProg(); go('parent'); } } }, `Mark ${open} as added`) : null);
+    el('p', null, el('b', { style: 'font-size:1.4rem' }, open + ' points'), ' not yet added'),
+    open > 0 ? el('button', { class: 'btn-pri', onclick: () => { if (confirm(`Mark ${open} points as added in Home Assistant?`)) { gm.points.paid += open; saveProg(); go('parent'); } } }, `Mark ${open} as added`) : null,
+    el('p', { class: 'small muted' }, `1 coin = 1 point; a boss pays 10 once. Earned so far: ${gm.points.earned}, added: ${gm.points.paid}.`));
   const logs = gm.points.log.slice(-8).reverse();
   if (logs.length) add(pc, el('table', { class: 'mist' }, logs.map(l => { const d = new Date(l.at); return el('tr', null, el('td', null, `${d.getDate()}.${d.getMonth() + 1}. ${pad(d.getHours())}:${pad(d.getMinutes())}`), el('td', null, '+' + l.pts), el('td', null, l.why)); })));
-  add(pc, el('p', { class: 'small muted' }, `Bosses beaten: ${gm.bosses} · K.O.s: ${gm.kos} · hero level ${G.heroLevel(gm.xp)}`));
+  add(pc, el('h3', null, 'Coins'), el('p', { class: 'small' }, `Won ${cs.got} · too slow ${cs.slow} · taken by the bad guy (wrong) ${cs.lost}`));
+  const isl = Object.entries(gm.coinIsl);
+  if (isl.length) add(pc, el('table', { class: 'mist' }, el('tr', null, el('td', null, el('b', null, 'Island')), el('td', null, el('b', null, 'Won')), el('td', null, el('b', null, 'Slow')), el('td', null, el('b', null, 'Wrong')), el('td', null, el('b', null, 'Hero'))),
+    isl.map(([sj, c]) => el('tr', null, el('td', null, sj), el('td', null, c.got), el('td', null, c.slow), el('td', null, c.lost), el('td', null, `${Q.heroRank(gm.coins[sj] || 0)}/21`)))));
+  add(pc, el('p', { class: 'small muted' }, `Fights won: ${gm.fightWins} · bosses beaten: ${gm.bossWins} · K.O.s: ${gm.kos}`));
   add(box, pc);
-  // graphics
-  const ai = G.assetInfo();
-  add(box, el('div', { class: 'card' }, el('h3', null, 'Game graphics (this device)'),
-    ai ? el('p', { class: 'small' }, `Installed: ${(ai.paths || []).length} images${ai.version ? ' · version ' + ai.version : ''}.`) : el('p', { class: 'small muted' }, 'Not installed: the fight mode uses simple emoji fighters. Import the graphics file (lernzeit-grafik.json) with "Import pack" to get the real fighters.'),
-    ai ? el('button', { class: 'btn-sm btn-danger', onclick: async () => { if (confirm('Remove the game graphics from this device?')) { await G.removeAssets(); go('parent'); } } }, 'Remove graphics') : null));
+  // graphics: three private files
+  const gc = el('div', { class: 'card' }, el('h3', null, 'Game graphics (this device)'));
+  const label = { helden: '1 heroes and helpers', gegner: '2 bad guys and bosses', welt: '3 world (scenes, islands, loot)' };
+  for (const part of G.PARTS) { const ai = G.assetInfo(part); add(gc, el('div', { class: 'small' }, (ai ? '✅ ' : '⬜ ') + `lernzeit-grafik-${label[part]}` + (ai ? ` · ${(ai.paths || []).length} images${ai.version ? ' · version ' + ai.version : ''}` : ' · not installed'))); }
+  if (G.assetParts().length < G.PARTS.length) add(gc, el('p', { class: 'small muted' }, 'Missing parts are drawn as simple emoji fighters and colour backgrounds. Import the three files lernzeit-grafik-1/2/3 with "Import pack" (one after the other). The old version-1 graphics file is not used any more.'));
+  if (G.assetParts().length || Object.keys(localStorage).some(k => k === 'lz.assets' || k.startsWith('lz.assets2.'))) add(gc, el('button', { class: 'btn-sm btn-danger', onclick: async () => { if (confirm('Remove the game graphics from this device?')) { await G.removeAssets(); go('parent'); } } }, 'Remove graphics'));
+  add(box, gc);
   // profiles + pin + backup
   add(box, el('div', { class: 'card' }, el('h3', null, 'Profiles'),
-    meta.profiles.map(pr => el('div', { class: 'list-item' }, el('span', null, pr.emoji), el('div', { class: 'spacer' }, pr.name),
+    meta.profiles.map(pr => el('div', { class: 'list-item' }, avatarEl(pr), el('div', { class: 'spacer' }, pr.name),
       el('button', { class: 'btn-sm', onclick: () => modal(el('div', null, el('h2', null, 'Edit profile'), profileForm(v => { Object.assign(pr, v); saveMeta(); closeModal(); go('parent'); }, pr))) }, 'Edit'),
       el('button', { class: 'btn-sm btn-danger', onclick: () => deleteProfile(pr) }, 'Delete'))),
     el('button', { onclick: () => modal(el('div', null, el('h2', null, 'New profile'), profileForm(v => { const keep = meta.active; addProfile(v); meta.active = keep; saveMeta(); closeModal(); go('parent'); }))) }, '+ Add profile'),
@@ -1464,7 +1547,9 @@ function storageBytes() { let n = 0; for (let i = 0; i < localStorage.length; i+
 function archiveDays(maxAge) {
   const arch = cur.prog.dayArchive || (cur.prog.dayArchive = []);
   for (const pk of Object.values(cur.packs)) if (isDaily(pk) && daysUntil(pk.daily.date) < -maxAge) {
-    arch.push({ id: pk.id, s: subjectOf(pk), d: pk.daily.date, t: pk.daily.title || pk.title, st: cur.prog.dayStars[pk.id] || 0 });
+    // c: questions that already paid their coin (1 coin = 1 household point): a re-imported recap does not pay them twice
+    const c = pk.items.filter(it => { const r = cur.prog.items[keyOf(pk, it)]; return r && r.coin; }).map(it => it.id);
+    arch.push({ id: pk.id, s: subjectOf(pk), d: pk.daily.date, t: pk.daily.title || pk.title, st: cur.prog.dayStars[pk.id] || 0, c });
     delete cur.packs[pk.id]; if (cur.prog.dayAt) delete cur.prog.dayAt[pk.id];
     for (const k of Object.keys(cur.prog.items)) if (k.startsWith(pk.id + '/')) { cur.prog.rightArch = (cur.prog.rightArch || 0) + (cur.prog.items[k].right || 0); delete cur.prog.items[k]; }
   }
@@ -1491,7 +1576,11 @@ function buildReport() {
     lines.push(`- [${x.item.id}] ${itemLabel(x.item)} | ${correctLabel(x.item)} | ${x.rec.wa.join(' / ') || '-'} | ${x.rec.wrong}x, now ${x.rec.box >= SAFE ? 'safe' : 'repetition ' + x.rec.box + '/5'}`);
   const types = fehlerStats(null);
   if (types.length) { lines.push('', 'Mistake types (open now = items wrong and not yet right twice in a row; tests = from corrected tests):'); for (const t of types) lines.push(`- ${t.f.title || t.id} [${t.id}]: ${t.open} open, ${t.tests} in tests`); }
-  const gm = G.gs(); if (gm.bosses || gm.xp) lines.push('', `Fight mode: ${gm.bosses} bosses beaten, ${gm.kos} K.O.s, ${gm.points.earned} points earned (${G.pointsOpen()} not yet added).`);
+  const gm = G.gs(), cs = gm.coinStats;
+  lines.push('', `Fights: ${gm.fightWins} won, ${gm.bossWins} bosses beaten, ${gm.kos} K.O.s. Coins: ${cs.got} won, ${cs.slow} too slow, ${cs.lost} lost by a wrong answer (time factor ${cur.prog.settings.tf || 1}). Points: ${gm.points.earned} earned, ${G.pointsOpen()} not yet added.`);
+  const lost = [];
+  for (const pk of Object.values(cur.packs)) for (const q of Q.questsOf(pk)) for (const f of q.fights) { const r = Q.fightRec(pk, f.id); if (r && !r.won && r.runs) lost.push(`${pk.id}#${f.id} (${f.title}, ${r.runs} tries)`); }
+  if (lost.length) lines.push('Fights not won yet after trying: ' + lost.slice(0, 20).join('; '));
   if (cur.prog.flags.length) { lines.push('', 'Items the child flagged as possibly wrong:'); for (const f of cur.prog.flags) { const e = entryByKey(f.key); lines.push(`- [${f.key}] ${e ? itemLabel(e.item) + ' | ' + correctLabel(e.item) : ''} | note: ${f.note || '-'}`); } }
   return lines.join('\n');
 }
@@ -1506,8 +1595,13 @@ function viewImport() {
     out.innerHTML = '';
     let p; try { p = JSON.parse((big || ta.value).trim().replace(/^```(json)?|```$/g, '')); } catch (e) { add(out, el('div', { class: 'fb wrong' }, el('div', { class: 'title' }, 'Not valid JSON'), el('div', { class: 'small' }, e.message))); return; }
     if (p && p.format === 'lernzeit-assets-1') {
-      const n = Object.keys(p.files || {}).length;
-      add(out, el('div', { class: 'fb right' }, el('div', { class: 'title' }, p.title || 'Game graphics'), el('div', { class: 'small' }, `${n} images for the fight mode. They are stored on this device for all profiles.`)),
+      add(out, el('div', { class: 'fb wrong' }, el('div', { class: 'title' }, 'Old graphics file (version 1)'), el('div', { class: 'small' }, 'Lernzeit 2 needs the three new files lernzeit-grafik-1, -2 and -3. Import those instead.')));
+      return;
+    }
+    if (p && p.format === 'lernzeit-assets-2') {
+      const n = Object.keys(p.files || {}).length, have = G.assetInfo(p.part);
+      add(out, el('div', { class: 'fb right' }, el('div', { class: 'title' }, p.title || 'Game graphics'),
+        el('div', { class: 'small' }, `Part "${p.part}": ${n} images${p.version ? ', version ' + p.version : ''}. Stored on this device for all profiles.` + (have ? ` Replaces the installed version ${have.version || ''}.` : ''))),
         el('button', { class: 'btn-pri btn-big', onclick: async e => {
           const btn = e.currentTarget; // currentTarget is gone after the await
           btn.disabled = true; btn.textContent = 'Installing …';
@@ -1551,6 +1645,13 @@ function viewImport() {
             const old = packs[pk.id];
             if (old) { const oldIds = new Set(old.items.map(i => i.id)); const nNew = pk.items.filter(i => !oldIds.has(i.id)).length; notes.push(`updated (${nNew} new items, progress kept)`); }
             packs[pk.id] = pk;
+            // an archived recap comes back: its coins stay paid, and it leaves the archive (it is a normal recap again)
+            const pg = store.get('lz.prog.' + pid, null), ai = pg && pg.dayArchive ? pg.dayArchive.findIndex(a => a.id === pk.id) : -1;
+            if (ai >= 0) {
+              pg.items = pg.items || {};
+              for (const id of pg.dayArchive[ai].c || []) { const k = pk.id + '/' + id; pg.items[k] = pg.items[k] || newRec(); pg.items[k].coin = pg.items[k].coin || Date.now(); }
+              pg.dayArchive.splice(ai, 1); store.set('lz.prog.' + pid, pg);
+            }
           }
           if (!store.set('lz.packs.' + pid, packs)) { cur = null; return; } // store.set shows the error; no success toast
         }
@@ -1561,8 +1662,8 @@ function viewImport() {
     el('button', { class: 'btn-pri', onclick: () => file.click() }, 'Choose file'), file, el('p'), ta, el('p'), el('button', { onclick: () => check() }, 'Check pasted text')), out);
   return box;
 }
-// lz.assets describes the graphics in this device's cache: it is device state, not part of a backup
-const backupKey = k => k.startsWith('lz.') && k !== 'lz.assets';
+// lz.assets / lz.assets2.<part> describe the graphics in this device's cache: device state, not part of a backup
+const backupKey = k => k.startsWith('lz.') && k !== 'lz.assets' && !k.startsWith('lz.assets2.');
 function downloadBackup() {
   const data = {}; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (backupKey(k)) data[k] = localStorage.getItem(k); }
   const blob = new Blob([JSON.stringify({ app: 'lernzeit', version: VERSION, at: new Date().toISOString(), data })], { type: 'application/json' });
@@ -1575,8 +1676,16 @@ function restoreBackup() {
       const b = JSON.parse(await f.files[0].text());
       if (b.app !== 'lernzeit' || !b.data) throw new Error('Not a Lernzeit backup');
       if (!confirm('Replace everything on this device with the backup from ' + (b.at || '?').slice(0, 10) + '?')) return;
-      Object.keys(localStorage).filter(backupKey).forEach(k => localStorage.removeItem(k));
-      for (const [k, v] of Object.entries(b.data)) if (backupKey(k)) localStorage.setItem(k, v);
+      // all or nothing: if the backup does not fit, the device keeps its own data
+      const snap = {}; Object.keys(localStorage).filter(backupKey).forEach(k => { snap[k] = localStorage.getItem(k); });
+      try {
+        Object.keys(snap).forEach(k => localStorage.removeItem(k));
+        for (const [k, v] of Object.entries(b.data)) if (backupKey(k)) localStorage.setItem(k, v);
+      } catch (e) {
+        Object.keys(localStorage).filter(backupKey).forEach(k => localStorage.removeItem(k));
+        for (const [k, v] of Object.entries(snap)) localStorage.setItem(k, v);
+        throw new Error('not enough storage on this device (nothing was changed)');
+      }
       meta = store.get('lz.meta', { profiles: [], active: null, pin: null }); cur = null; toast('Backup restored'); go('home');
     } catch (e) { toast('Restore failed: ' + e.message, 5000); }
   };
@@ -1604,7 +1713,7 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 // (not in a fight, an import or the summary, and not under an open window)
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible' || !shownDay || shownDay === dayStr()) return;
-  if (meta.profiles.length && ['home', 'subject', 'me'].includes(view) && $('#modal').classList.contains('hidden')) render();
+  if (meta.profiles.length && ['home', 'subject', 'quest', 'me'].includes(view) && $('#modal').classList.contains('hidden')) render();
 });
 /** parent button: fetch the newest version now instead of waiting for the next app start */
 async function updateNow(btn) {

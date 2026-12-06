@@ -21,6 +21,8 @@ Re-importing a pack with the same `id` replaces its content and keeps progress f
 | `daily` | no | `{ "date": "YYYY-MM-DD", "title": "…" }` makes the pack a **daily recap** (see below). A daily recap has no `exam`. |
 | `equivalents` | no | Groups of words that count as the same in German answers, e.g. `[["Julia","Iulia"],["Forum","Marktplatz"]]`. One word per entry. |
 | `topics` | no | `[{ "id", "title", "sheet" }]`. `sheet` is a short German rule sheet in simple markdown (see below). Topic ids used by items but missing here are added automatically. |
+| `fights` | no | Version 2.0: `[{ "id", "title", "items": [item ids] }]`. A fight is one bad guy: its questions are asked once each, 70 % right wins. 8–15 normal items per fight (not `more`), each item in one fight. Items in no fight get fights from their first topic automatically (ids `t:<topic>`). Keep fight ids stable across versions: a child's won fights are stored by id. |
+| `quests` | no | Version 2.0: `[{ "id", "title", "fights": [fight ids], "boss": [ids of more items], "noBoss": true }]`. Quest ids are unique in the pack, without `#`, and not `mehr` (the app's own quest of loose fights). A quest is a few fights (up to 6) with one theme, then its boss (end enemy). The boss fight takes the `boss` items (at most 10 per run) and opens when every fight of the quest is won; it pays 10 coins once. Fewer than 3 boss items: no boss, they join the last fight. Without `quests` the app makes quests of up to 6 fights (a pack with a test ahead: the test's fights first). |
 | `fehlerarten` | no | Mistake types: `[{ "id", "title", "rule", "tests", "examples" }]`. `rule` is one or two German sentences (simple markdown). `tests` = how often this mistake happened in the child's real, corrected tests. `examples` = up to 3 examples, each a string or a `{ "wrong", "right" }` pair. Items point to them with `fehler`. The app shows the child's most frequent mistake types and trains them in "Meine Fehler besiegen". |
 
 ## Fields every item can have
@@ -37,7 +39,9 @@ Re-importing a pack with the same `id` replaces its content and keeps progress f
 | `note` | Small grey note after the answer, e.g. "Übersetzung ist ein Vorschlag". |
 | `weak` | `true` = a known weak spot: introduced first. |
 | `source` | `buch`, `test`, `claude` … for the parent only. |
-| `more` | `true` = a "Gib mir mehr" item: one step deeper than the book (transfer to new words, "why?" questions, error hunting). It is not part of the daily mix: the child gets it under "Gib mir mehr" and as the boss in the fight mode. Aim for about 20 % extra items per pack. |
+| `more` | `true` = an extra item: one step deeper than the book (transfer to new words, "why?" questions, error hunting). It is not in the normal fights: extra items are the questions of the quest's **boss**. At least 3 per quest (else there is no boss); aim for about 20 % extra items per pack. |
+| `time` | Optional: seconds for the coin of this question (5–240), when the app's own estimate is wrong (a long text, a hard calculation). For `vocab` and `sentence` it can be per form, e.g. `{ "typed": 60, "tiles": 40 }` (vocab forms: `mc`, `one`, `all`); a plain number there is a minimum. The parent's time factor applies on top. |
+| `dir` | Optional: `"de-la"`, `"de-en"` … marks a question where the child writes the foreign language from German. Hidden until the parent switches "German → Latin/English questions" on for that subject and child. Put such items into their own fights (they vanish when the switch is off). |
 | `fehler` | List of `fehlerarten` ids this item trains, e.g. `["endung-du"]`. |
 | `kind` | Short label shown above the exercise instead of the type name, e.g. `Transfer`, `Warum?`. |
 
@@ -114,19 +118,20 @@ Each pack is checked on its own; the file is refused if any pack has an error or
 }
 ```
 
-## Graphics file (`lernzeit-assets-1`)
-Optional, for the fight mode. Imported with *Import pack* like a pack, but stored once per device for all profiles (Cache Storage), not per profile. Without it the fighters are emoji.
+## Graphics files (`lernzeit-assets-2`)
+Optional, for the fights. Three files, imported with *Import pack* like a pack, stored once per device for all profiles (Cache Storage), not per profile: `lernzeit-grafik-1-helden.json` (heroes and helpers), `-2-gegner.json` (bad guys and bosses), `-3-welt.json` (scenes, islands, VS backgrounds, loot). Each part works alone; a missing part means emoji fighters or colour backgrounds. A new version of a part replaces the old one only when all its images are stored (a failed or interrupted import keeps the old one). The version-1 file (`lernzeit-assets-1`) is not used any more.
 
 | Field | Meaning |
 |---|---|
-| `format` | Always `"lernzeit-assets-1"`. |
+| `format` | Always `"lernzeit-assets-2"`. |
+| `part` | `helden`, `gegner` or `welt`. |
 | `title`, `version` | Shown on the parent page. |
-| `fighters` | `{ "<id>": { "name", "ranged", "frames": { "idle", "attack", "special", "hurt", "ko", "portrait", "face" } } }`. Each frame is `{ "src", "w", "h" }`; only `idle` is required. Heroes face right, enemies face left. All fight frames of one fighter use the same scale (a taller frame is shown taller). `portrait` is a larger picture for the hero choice and the boss intro; `face` is a square head crop for the avatar and the health bar (without it the app uses `portrait` or `idle`). `ranged: true` marks a fighter who shoots from where he stands instead of running in. |
-| `heroes`, `grunts`, `bosses` | Lists of fighter ids. Hero ids should stay stable, because a child's chosen hero is stored by id. |
-| `stages` | `[{ "name", "src" }]`: one background per level, in order (2:1 images, ground at the bottom). |
-| `islands` | `[{ "id", "src", "w", "h" }]`: pictures for the subject islands. The app gives each subject one island and keeps it. Without islands it shows emoji. |
-| `loot` | `{ "<key>": { "src", "w", "h" } }`: pictures for things a defeated enemy drops and for the bag. Keys the app uses: `heal`, `shield`, `zeit`, `klee`, `kristall`, `stern`, `muenzen`, `pokal`, `boom`, `meteor`. A missing key falls back to an emoji. |
-| `ui` | `{ "vs": { "src", "w", "h" } }`: the backdrop of the boss intro (hero face vs. boss face). Without it the boss comes in without the intro. |
-| `files` | `{ "<path>": "<base64>" }`: the images (WebP, PNG or JPEG) named in `src`. |
+| `fighters` (helden, gegner) | `{ "<id>": { "name", "role": "hero"|"bad"|"boss", "rank" (heroes: 1–21, the order of the hero ladder), "ranged" (shoots every attack from afar), "h", "atlas", "anims": { "<name>": { "fps", "loop", "frames": [[x, y, w, h, ax, ay], …] } }, "portrait", "face" } }`. Frames are rectangles in the atlas image, all facing right; `ax, ay` is the point between the feet. Animations: `idle`, `walk`, `run`, `jump`, `attack1`–`attack3`, `special`, `throw`, `proj` (the projectile), `hurt`, `dizzy`, `ko`, `slide`, `taunt`; missing ones fall back to similar ones. A bad guy or boss needs at least one attack. Ids must stay stable: a child's chosen hero and profile picture are stored by id. |
+| `helpers` (helden) | Same shape as fighters, with poses (`idle`, `wave`, `talk`, `think`, `point`, `thumbs`, `cheer`, `sad`) instead of fight animations. |
+| `scenes` (welt) | `[{ "id", "letter": "A"–"D", "src", "ground" }]`: 2:1 fight backgrounds; `ground` = height of the feet line (0–1). A quest's last fights use D, C, B (the boss D), the others A. |
+| `islands` (welt) | `[{ "id", "src", "w", "h" }]`: pictures for the subject islands. |
+| `vs` (welt) | List of image paths: backgrounds of the VS screen before a fight. |
+| `loot` (welt) | `{ "heal", "time", "throw", "pokal" }`: image paths for the potions, the throwable and the weekly cup. |
+| `files` | `{ "<path>": "<base64>" }`: the images (WebP, PNG or JPEG). |
 
-Stock images in such a file usually come with a licence for personal use only: keep the file private, like the packs.
+Stock images in such a file usually come with a licence for personal use only: keep the files private, like the packs.
