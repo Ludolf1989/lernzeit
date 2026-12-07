@@ -1,6 +1,6 @@
 /* Lernzeit – practice what school asks for. Personal use, no tracking, data stays on the device. */
 'use strict';
-const VERSION = '2.2.0';
+const VERSION = '2.2.1';
 
 /* ------------------------------------------------------------------ helpers */
 const $ = (s, r = document) => r.querySelector(s);
@@ -467,15 +467,10 @@ function streak() {
 /* ------------------------------------------------------------------ router */
 let view = 'home', viewArg = null, shownDay = ''; // shownDay: the day the screen was drawn for
 function go(v, arg) { view = v; viewArg = arg; if (history.state?.v !== v) history.pushState({ v }, ''); render(); window.scrollTo(0, 0); }
-window.addEventListener('popstate', () => {
-  if (!$('#modal').classList.contains('hidden')) { closeModal(); history.pushState({ v: view }, ''); return; }
-  if (view === 'practice') {
-    if ((S && S.game && (S.game.ended || S.game.ko)) || confirm('Kampf beenden? Er zählt dann als nicht gewonnen.')) finishSession(); else history.pushState({ v: view }, '');
-    return;
-  }
-  if (view === 'quest' && viewArg) { const pk = cur && cur.packs[String(viewArg).split('#')[0]]; if (pk) { view = 'subject'; viewArg = subjectOf(pk); render(); return; } }
-  if (view !== 'home') { view = 'home'; render(); }
-});
+// Android's back gesture (a swipe in from the left or right screen edge) and the back button do nothing (2.2.1):
+// the kids swiped by accident in the middle of a question, and "back" ended the fight or left the screen. Every
+// screen has its own ← or ✕ button. The history entry is put back at once, so the next swipe lands here again.
+window.addEventListener('popstate', () => { history.pushState({ v: view }, ''); });
 function render() {
   if (view === 'practice') G.stopTick(); else G.leave();
   if (pendingReload && !busyView()) { location.reload(); return; }
@@ -1570,10 +1565,21 @@ function withPin(fn) {
   modal(el('div', null, el('h2', null, 'Parent PIN'), inp, el('p'), el('button', { class: 'btn-pri btn-big', onclick: () => { if (inp.value === meta.pin) { closeModal(); fn(); } else toast('Wrong PIN'); } }, 'OK')));
   setTimeout(() => inp.focus(), 50);
 }
+/** parent page (2.2.1): can this phone run Lernzeit without internet? The service worker serves the stored app
+ * files once it controls the page; it only takes over after every app file was stored (sw.js install). */
+async function offlineState() {
+  try {
+    if (!('serviceWorker' in navigator) || !('caches' in window) || location.protocol === 'file:') return 'Offline: not possible in this browser';
+    const ready = !!navigator.serviceWorker.controller && !!(await caches.match('./', { ignoreSearch: true }));
+    return ready ? 'Offline: ready ✓ – works without internet' : 'Offline: not ready yet – close the app and open it once more with internet';
+  } catch (e) { return 'Offline: unknown'; }
+}
 function viewParent() {
   const p = profile(), box = el('div', null, topBack('Parents'));
   add(box, el('div', { class: 'row wrap' }, meta.profiles.map(pr => el('button', { class: pr.id === meta.active ? 'btn-pri btn-sm' : 'btn-sm', onclick: () => { meta.active = pr.id; saveMeta(); cur = null; go('parent'); } }, pr.emoji + ' ' + pr.name))));
-  add(box, el('div', { class: 'card row' }, el('div', { class: 'spacer' }, el('b', null, 'App version ' + VERSION), el('div', { class: 'small muted' }, 'After you upload a new version to GitHub, wait 1–2 minutes, then tap “Update now” on each phone.')),
+  const off = el('div', { class: 'small' }, 'Offline: checking …');
+  offlineState().then(t => { off.textContent = t; });
+  add(box, el('div', { class: 'card row' }, el('div', { class: 'spacer' }, el('b', null, 'App version ' + VERSION), off, el('div', { class: 'small muted' }, 'After you upload a new version to GitHub, wait 1–2 minutes, then tap “Update now” on each phone.')),
     el('button', { class: 'btn-pri btn-sm', onclick: e => updateNow(e.currentTarget) }, 'Update now')));
   // exams
   const exams = el('div', { class: 'card' }, el('h3', null, 'Packs and test dates'));

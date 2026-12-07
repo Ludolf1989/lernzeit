@@ -3,7 +3,8 @@
 A small practice app for school languages (Latin, German, English). It drills what the class is doing right now: the chapters and topics for the next test, not a generic course.
 
 - Runs in the browser and installs to the Android home screen. No app store.
-- Works offline after the first visit.
+- Works offline after the first visit: app, packs and graphics are stored on the phone, so no mobile data is needed (only importing a file and updating the app need internet). The parent page shows "Offline: ready ✓" when the phone is set.
+- Android's back gesture (a swipe in from the screen edge) does nothing inside the app, so an accidental swipe never ends a fight. Every screen has its own ← or ✕ button.
 - Several children on one device, each with their own profile and progress.
 - No accounts, no server, no tracking. Profiles, packs and progress stay on the device (browser storage). Use the backup button.
 - Kid screens are in German. The parent page is in English.

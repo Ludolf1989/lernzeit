@@ -8,7 +8,8 @@
 /* keep focused fields clear of the fixed footer when they are scrolled into view */
 html { scroll-padding-bottom: calc(100px + env(safe-area-inset-bottom)); }
 html, body { margin: 0; padding: 0; background: var(--bg); color: var(--ink);
-  font: 17px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-tap-highlight-color: transparent; }
+  font: 17px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-x: none; /* a sideways swipe must not page the browser back or forward */ }
 #app { max-width: 560px; margin: 0 auto; min-height: 100vh; padding: 12px 14px calc(110px + env(safe-area-inset-bottom)); }
 h1 { font-size: 1.5rem; margin: .3em 0 .2em; }
 h2 { font-size: 1.15rem; margin: 1.2em 0 .5em; }
