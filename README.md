@@ -11,6 +11,7 @@ A small practice app for school languages (Latin, German, English). It drills wh
 ## How it works
 1. A parent photographs the textbook pages and the teacher's test list and gives them to Claude. Claude transcribes them, lists anything it couldn't read clearly, and after the parent confirms, writes a **pack** (one JSON file). See [PACK-FORMAT.md](PACK-FORMAT.md).
 2. The parent imports the pack in the app (⚙︎ Eltern → Import pack) and sets the test date.
+   From version 2.2 there is one **update file** for all children (a bundle whose packs carry `"for": ["Name"]`): the parent imports the same file on every phone, and the app puts each pack on the right profile, skips unchanged packs and keeps progress.
 3. The child picks an island (subject), a quest and fights. Items follow the textbook method: five repetitions at growing intervals. A wrong answer starts the item again; it comes back in a rematch or under "Meine Fehler besiegen". Close to the test, the intervals shrink.
 4. The parent page shows minutes, topics and the most frequent mistakes. "Report for Claude" gives a text to paste back into Claude, which then writes a follow-up pack for the weak spots.
 5. **Daily recaps**: the parent photographs what a child did in school that day (exercise book, worksheet). Claude writes one small recap pack per subject (or one file with all of the day's recaps). The child plays each recap as a short quest and earns 1–3 stars.

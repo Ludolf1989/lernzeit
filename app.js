@@ -1,6 +1,6 @@
 /* Lernzeit – practice what school asks for. Personal use, no tracking, data stays on the device. */
 'use strict';
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 
 /* ------------------------------------------------------------------ helpers */
 const $ = (s, r = document) => r.querySelector(s);
@@ -153,6 +153,14 @@ function markMeanings(input, meanings, mode) {
   for (const p of parts) {
     const h = find(p);
     if (h) { take(h); continue; }
+    // "Markt- und Gerichtshalle": the first word borrows the end of the second (Markthalle und Gerichtshalle)
+    const ex = p.match(/^(.*\S)[-‐]\s+(?:und|oder)\s+(.*?(\S+))$/i);
+    if (ex) {
+      const h2 = find(ex[2]);
+      let h1 = null;
+      for (let k = 1; h2 && !h1 && k < ex[3].length - 1; k++) h1 = find(ex[1] + ex[3].slice(k));
+      if (h1 && h2) { take(h1); take(h2); continue; }
+    }
     // "fragen und bitten" / "fragen oder bitten": accept if every piece is a meaning
     const sub = p.split(/\s+(?:und|oder|or|and)\s+/i).filter(Boolean);
     const hs = sub.length > 1 ? sub.map(find) : [];
@@ -179,6 +187,8 @@ function validatePack(p) {
   const need = (it, f, cond) => { if (!cond) errs.push(`Item ${it.id || '?'}: ${f} fehlt oder ist falsch.`); };
   const idList = x => Array.isArray(x) && x.every(t => typeof t === 'string');
   if (p.fehlerarten != null && !(Array.isArray(p.fehlerarten) && p.fehlerarten.every(f => f && typeof f.id === 'string'))) errs.push('"fehlerarten" muss eine Liste von { "id", "title", … } sein.');
+  if (p.coins != null && p.coins !== 'fight') errs.push('"coins" darf nur "fight" sein (1 Münze pro Kampf bei 100 %).');
+  if (p.for != null && !(Array.isArray(p.for) && p.for.length && p.for.every(n => typeof n === 'string' && n.trim()))) errs.push('"for" muss eine Liste von Vornamen sein, z. B. ["Anna"].');
   if (p.daily != null) { // daily recap: what was done in school that day
     if (!p.daily || typeof p.daily !== 'object' || !realDate(p.daily.date)) errs.push('"daily" muss { "date": "JJJJ-MM-TT", "title": "…" } sein (echtes Datum).');
     else if (daysUntil(p.daily.date) > 0) warns.push(`Tagesarbeit mit Datum in der Zukunft (${p.daily.date}).`);
@@ -200,7 +210,7 @@ function validatePack(p) {
         const okIdx = a => Number.isInteger(a) && a >= 0 && a < (it.options || []).length;
         need(it, 'answer', Array.isArray(it.answer) ? (it.answer.length > 0 && it.answer.every(okIdx) && new Set(it.answer).size === it.answer.length) : okIdx(it.answer)); break; }
       case 'kasus': need(it, 'sentence', it.sentence); need(it, 'word', it.word); need(it, 'kasus', KASUS.includes(it.kasus)); need(it, 'numerus', ['Singular', 'Plural'].includes(it.numerus)); break;
-      case 'cloze': need(it, 'text', it.text); need(it, 'answers', arr(it.answers) && it.text && it.text.split('___').length - 1 === it.answers.length && it.answers.every(arr));
+      case 'cloze': need(it, 'text', it.text); need(it, 'answers', arr(it.answers) && it.text && it.text.split('___').length - 1 === it.answers.length && it.answers.every(g => arr(g) && g.every(s => typeof s === 'string')));
         if (it.gap_fehler) need(it, 'gap_fehler', Array.isArray(it.gap_fehler) && it.gap_fehler.length === (it.answers || []).length && it.gap_fehler.every(g => g == null || idList(g))); break;
       case 'fix': need(it, 'wrong', it.wrong); need(it, 'fixed', arr(it.fixed));
         // the check ignores punctuation, quotes and hyphens, so such a mistake could never be corrected
@@ -320,12 +330,15 @@ const subjectOf = pack => pack.subject || 'Sonstiges';
 function subjects() { return [...new Set(Object.values(cur.packs).map(subjectOf).concat((cur.prog.dayArchive || []).map(a => a.s)))].sort(); }
 function packsOf(subj) { return Object.values(cur.packs).filter(p => subjectOf(p) === subj); }
 function fehlerartObj(id) { for (const p of Object.values(cur.packs)) { const f = (p.fehlerarten || []).find(f => f.id === id); if (f) return f; } return { id, title: id }; }
+/** drill items (pack with coins: "fight", e.g. times tables) stay out of the mistakes system: their daily fights are the repeat
+    (the parent report still lists them) */
+const drill = x => Q.perfectPack(x.pack);
 /** mistake types of a subject: open mistakes now (weighted) plus how often they happened in real tests */
 function fehlerStats(subj) {
   const st = {};
   const get = id => st[id] || (st[id] = { id, open: 0, tests: 0, f: fehlerartObj(id) });
-  for (const p of Object.values(cur.packs)) if (!subj || subjectOf(p) === subj) for (const f of p.fehlerarten || []) { const s = get(f.id); s.tests = Math.max(s.tests, f.tests || 0); }
-  for (const x of allEntries()) if ((!subj || subjectOf(x.pack) === subj) && inMistake(x) && Q.visible(x.pack, x.item)) for (const t of (x.rec.fe && x.rec.fe.length ? x.rec.fe : x.item.fehler || [])) get(t).open++;
+  for (const p of Object.values(cur.packs)) if ((!subj || subjectOf(p) === subj) && !Q.perfectPack(p)) for (const f of p.fehlerarten || []) { const s = get(f.id); s.tests = Math.max(s.tests, f.tests || 0); }
+  for (const x of allEntries()) if ((!subj || subjectOf(x.pack) === subj) && !drill(x) && inMistake(x) && Q.visible(x.pack, x.item)) for (const t of (x.rec.fe && x.rec.fe.length ? x.rec.fe : x.item.fehler || [])) get(t).open++;
   return Object.values(st).filter(s => s.open || s.tests).sort((a, b) => (b.open * 2 + b.tests) - (a.open * 2 + a.tests));
 }
 function topicStats(pack) {
@@ -371,17 +384,18 @@ function fightPlan(mode, arg) {
       if (!Q.questState(pack, q).bossOpen) return null;
       // 3–4 extra items: the quest's weakest questions come back to make 5 (a replay never steps a box up)
       const ids = Q.bossIds(pack, q), fill = ids.length < 5 ? weakest(pack, q.fights.flatMap(f => f.ids), 5 - ids.length, ids) : [];
-      return { queue: queueOf(pack, ids).concat(queueOf(pack, fill, { replay: true })),
+      return { queue: queueOf(pack, Q.perfectPack(pack) ? shuffle(ids) : ids).concat(queueOf(pack, fill, { replay: true })),
         spec: Object.assign(base, { kind: 'boss', fid: 'boss', title: q.title + ' – Endgegner', foe: Q.bossFor(pack, q), scene: Q.sceneFor(pack, q, total - 1, total), idx: total - 1 }) };
     }
     const f = fd.f; if (!f) return null;
     const idx = q.fights.indexOf(f);
     let ids = f.ids;
     if (mode === 'rematch') { const due = Q.dueIds(pack, f).slice(0, Q.MAXF); ids = due.concat(weakest(pack, f.ids, Math.min(5, f.ids.length) - due.length, due)); }
-    return { queue: queueOf(pack, ids), spec: Object.assign(base, { kind: mode === 'rematch' ? 'rematch' : 'fight', fid: f.id, title: f.title, foe: Q.foeFor(pack, q, idx), scene: Q.sceneFor(pack, q, idx, total), idx }) };
+    // times tables: a new order every run (in the pack's order they could just count up)
+    return { queue: queueOf(pack, Q.perfectPack(pack) ? shuffle(ids) : ids), spec: Object.assign(base, { kind: mode === 'rematch' ? 'rematch' : 'fight', fid: f.id, title: f.title, foe: Q.foeFor(pack, q, idx), scene: Q.sceneFor(pack, q, idx, total), idx }) };
   }
   const subj = String(arg || '').split('|')[0], tag = mode === 'fehlerart' ? String(arg).split('|')[1] : null, n = 12;
-  const all = allEntries().filter(x => subjectOf(x.pack) === subj && Q.visible(x.pack, x.item)), base = all.filter(x => !x.item.more);
+  const all = allEntries().filter(x => subjectOf(x.pack) === subj && !drill(x) && Q.visible(x.pack, x.item)), base = all.filter(x => !x.item.more);
   let out;
   if (tag) {
     const has = x => (x.item.fehler || []).includes(tag) || (x.rec && (x.rec.fe || []).includes(tag));
@@ -712,7 +726,7 @@ function islandCard(subj) {
   const next = upcomingExams(packs)[0];
   const recaps = openDays().filter(pk => subjectOf(pk) === subj).length;
   const back = Q.rematches(subj).length;
-  const mist = allEntries().filter(x => subjectOf(x.pack) === subj && inMistake(x) && Q.visible(x.pack, x.item)).length; // hidden questions are no open mistakes
+  const mist = allEntries().filter(x => subjectOf(x.pack) === subj && !drill(x) && inMistake(x) && Q.visible(x.pack, x.item)).length; // hidden questions are no open mistakes
   let qn = 0, qc = 0;
   for (const pk of packs) for (const q of Q.questsOf(pk)) { qn++; if (Q.questState(pk, q).cleared) qc++; }
   const pill = next ? el('span', { class: 'pill ' + (next.ex.left != null && next.ex.left <= 3 ? 'bad' : 'part') }, whenText(next.ex))
@@ -756,7 +770,8 @@ function questRow(pk, q) {
     : st.won ? el('span', { class: 'pill part' }, `${st.won}/${nF}`) : el('span', { class: 'pill' }, 'neu');
   return el('button', { class: 'quest', onclick: () => go('quest', pk.id + '#' + q.id) },
     el('div', { class: 'spacer' }, el('b', null, q.title),
-      el('div', { class: 'small muted' }, [`${nF} ${nF === 1 ? 'Kampf' : 'Kämpfe'}`, st.hasBoss ? '👑 Endgegner' : null, coins ? `🪙 ${coins} zu holen` : '🪙 alle geholt'].filter(Boolean).join(' · '))),
+      el('div', { class: 'small muted' }, [`${nF} ${nF === 1 ? 'Kampf' : 'Kämpfe'}`, st.hasBoss ? '👑 Endgegner' : null,
+        st.perfect ? (coins ? `🪙 heute ${coins} zu holen` : '🪙 heute alle geholt') : coins ? `🪙 ${coins} zu holen` : '🪙 alle geholt'].filter(Boolean).join(' · '))),
     pill, el('span', { class: 'go' }, '›'));
 }
 /** a quest belongs to the test when at least half of its questions are in the test's chapters or topics */
@@ -819,7 +834,7 @@ function viewSubject() {
   const basics = packs.filter(pk => !pk.exam && !isDaily(pk));
   if (basics.length) add(box, el('h2', null, 'Grundwissen'), el('div', { class: 'card quests' }, basics.flatMap(pk => Q.questsOf(pk).map(q => questRow(pk, q)))));
   // mistakes: one fight with the questions answered wrong last time, plus training for the mistake types
-  const mist = allEntries().filter(x => subjectOf(x.pack) === subj && inMistake(x) && Q.visible(x.pack, x.item)).length; // hidden questions are no open mistakes
+  const mist = allEntries().filter(x => subjectOf(x.pack) === subj && !drill(x) && inMistake(x) && Q.visible(x.pack, x.item)).length; // hidden questions are no open mistakes
   const types = fehlerStats(subj);
   const fc = el('div', { class: 'card fehler' }, el('h3', null, '🎯 Meine Fehler besiegen'),
     el('p', { class: 'small' }, mist === 1 ? '1 Frage hast du zuletzt falsch beantwortet. Wenn du sie zweimal hintereinander schaffst, ist sie besiegt.'
@@ -858,10 +873,16 @@ function viewQuest() {
   const sub = [isDaily(pack) ? '📅 ' + dayLabel(pack.daily.date) : null, pack.title !== q.title ? pack.title : null, ex && questInFocus(pack, q) ? `${ex.title} ${whenText(ex)}` : null].filter(Boolean).join(' · ');
   if (sub) add(box, el('p', { class: 'small muted' }, sub));
   // the next step at the top
-  const nextF = st.fights.find(f => !f.won);
-  if (nextF) add(box, primaryBtn(`⚔️ Kampf ${st.fights.indexOf(nextF) + 1}: ${nextF.title}`, () => startSession('fight', [pid, qid, nextF.id].join('#'))));
+  // order: an unwon fight, the unbeaten boss; times tables (coins per fight): then a fight, then the boss whose coin is still open today
+  const fightBtn = f => add(box, primaryBtn(`⚔️ Kampf ${st.fights.indexOf(f) + 1}: ${f.title}`, () => startSession('fight', [pid, qid, f.id].join('#'))));
+  const unwon = st.fights.find(f => !f.won), coinF = st.perfect ? st.fights.find(f => f.coins) : null;
+  const bossCoin = st.perfect && st.bossOpen && st.bossCoins > 0;
+  if (unwon) fightBtn(unwon);
   else if (st.bossOpen && !st.bossWon) add(box, primaryBtn('👑 Auf zum Endgegner!', () => startSession('boss', pid + '#' + qid)));
-  else add(box, el('div', { class: 'card center' }, el('b', null, '🏆 Quest geschafft!'), el('p', { class: 'small muted' }, 'Du kannst jeden Kampf nochmal spielen – für mehr Sterne und die Münzen, die noch fehlen.')));
+  else if (coinF) fightBtn(coinF);
+  else if (bossCoin) add(box, primaryBtn('👑 Endgegner: 🪙 1 bei 100 %', () => startSession('boss', pid + '#' + qid)));
+  else add(box, el('div', { class: 'card center' }, el('b', null, st.perfect ? '🏆 Heute alles geholt!' : '🏆 Quest geschafft!'), el('p', { class: 'small muted' }, st.perfect ? (st.hasBoss ? 'Morgen bringen jeder Kampf und der Endgegner wieder 1 🪙.' : 'Morgen bringt jeder Kampf wieder 1 🪙.') : 'Du kannst jeden Kampf nochmal spielen – für mehr Sterne und die Münzen, die noch fehlen.')));
+  if (st.perfect) add(box, el('p', { class: 'small muted' }, `Hier gibt es die Münze pro Kampf: alle Fragen richtig und jede in der Zeit = 🪙 1. Jeden Tag neu.`));
   const list = el('div', { class: 'card fights' });
   st.fights.forEach((f, i) => {
     // a merged fight has several topics: the first one with a rule sheet
@@ -872,7 +893,7 @@ function viewQuest() {
     add(list, el('div', { class: 'fight' + (f.won ? ' won' : '') + (f.back ? ' back' : '') },
       el('span', { class: 'num' }, String(i + 1)), faceEl(foe),
       el('div', { class: 'spacer', onclick: start }, el('b', null, f.title),
-        el('div', { class: 'small muted' }, f.won ? starsEl(f.stars) : null, f.won ? ' ' : null, [G.nameOf(foe), `${f.ids.length} ${f.ids.length === 1 ? 'Frage' : 'Fragen'}`, f.coins ? `🪙 ${f.coins}` : '🪙 ✓', f.back ? '↻ ist zurück!' : null].filter(Boolean).join(' · '))),
+        el('div', { class: 'small muted' }, f.won ? starsEl(f.stars) : null, f.won ? ' ' : null, [G.nameOf(foe), `${f.ids.length} ${f.ids.length === 1 ? 'Frage' : 'Fragen'}`, st.perfect ? (f.coins ? '🪙 1 bei 100 %' : '🪙 ✓ heute') : f.coins ? `🪙 ${f.coins}` : '🪙 ✓', f.back ? '↻ ist zurück!' : null].filter(Boolean).join(' · '))),
       sheet ? el('button', { class: 'btn-sm', 'aria-label': 'Merkblatt', onclick: () => showSheet(tid, pack) }, '📖') : null,
       el('button', { class: 'btn-sm' + (f.won && !f.back ? '' : ' btn-pri'), 'aria-label': 'Kämpfen', onclick: start }, f.back ? '↻' : '⚔️')));
   });
@@ -881,9 +902,9 @@ function viewQuest() {
     add(list, el('div', { class: 'fight boss' + (st.bossOpen ? '' : ' locked') + (br.won ? ' won' : '') },
       el('span', { class: 'num' }, '👑'), faceEl(boss),
       el('div', { class: 'spacer' }, el('b', null, 'Endgegner: ' + G.nameOf(boss)),
-        el('div', { class: 'small muted' }, st.bossOpen ? ['Extra-Fragen zum Weiterdenken', br.won ? (st.bossCoins ? `🪙 ${st.bossCoins}` : '🪙 ✓') : '👑 +10 🪙 beim ersten Sieg'].join(' · ')
+        el('div', { class: 'small muted' }, st.bossOpen ? ['Extra-Fragen zum Weiterdenken', br.won ? null : '👑 +10 🪙 beim ersten Sieg', st.perfect ? (st.bossCoins ? '🪙 1 bei 100 %' : '🪙 ✓ heute') : br.won ? (st.bossCoins ? `🪙 ${st.bossCoins}` : '🪙 ✓') : null].filter(Boolean).join(' · ')
           : `🔒 Erst alle ${st.fights.length} ${st.fights.length === 1 ? 'Kampf' : 'Kämpfe'} gewinnen`, br.won ? el('div', null, starsEl(br.stars || 1)) : null)),
-      el('button', { class: 'btn-sm' + (st.bossOpen && !br.won ? ' btn-pri' : ''), disabled: !st.bossOpen, 'aria-label': 'Endgegner', onclick: () => startSession('boss', pid + '#' + qid) }, st.bossOpen ? '⚔️' : '🔒')));
+      el('button', { class: 'btn-sm' + (st.bossOpen && (!br.won || bossCoin) ? ' btn-pri' : ''), disabled: !st.bossOpen, 'aria-label': 'Endgegner', onclick: () => startSession('boss', pid + '#' + qid) }, st.bossOpen ? '⚔️' : '🔒')));
   }
   add(box, list);
   return box;
@@ -1223,6 +1244,11 @@ RENDER.kasus = ctx => {
     el('div', { class: 'context' }, highlight(item.sentence, item.word)), el('div', { class: 'small muted' }, 'Kasus'), seg(KASUS, v => { k = v; }), el('div', { class: 'small muted' }, 'Numerus'), seg(['Singular', 'Plural'], v => { n = v; }));
   setFooter(ctx, [hintBtn(ctx), btn].filter(Boolean));
 };
+/** a gap field: at least `min` characters wide, growing with its text up to the line width; letters like m and w are wider than 1ch */
+function sizeGap(inp, min) {
+  const fit = () => { inp.style.width = `calc(${(Math.max(min, [...inp.value].length) * 1.15 + 0.6).toFixed(1)}ch + 22px)`; };
+  inp.style.maxWidth = '100%'; fit(); inp.addEventListener('input', fit);
+}
 /** the text to show in the solution: the first answer (for ending gaps the stem is already in the text) */
 function fullGap(before, answers) { return answers[0]; }
 RENDER.cloze = ctx => {
@@ -1231,13 +1257,20 @@ RENDER.cloze = ctx => {
   const multi = parts.length > 2; // more than one gap: "Nächste Lücke" until every gap is filled, then "Prüfen"
   let at = -1; // the gap that had the focus last
   const line = el('div', { class: 'cloze' });
-  parts.forEach((p, i) => {
-    add(line, p);
-    if (i < parts.length - 1) {
-      const w = Math.max(...item.answers[i].map(a => a.length)) + 2;
+  const txt = parts.slice();
+  parts.forEach((_, i) => {
+    const p = txt[i];
+    if (i === parts.length - 1) { add(line, p); return; }
+    // the word stem before a gap ("su___") and what sticks to it after ("___st", "___.") stay on one line with the gap
+    const tail = (p.match(/\S+$/) || [''])[0], head = (txt[i + 1].match(/^\S+/) || [''])[0];
+    txt[i + 1] = txt[i + 1].slice(head.length);
+    add(line, p.slice(0, p.length - tail.length));
+    {
       const inp = textInput(ctx, '…', () => advance(i));
       if (multi) inp.setAttribute('enterkeyhint', 'next');
-      inp.style.width = `${Math.max(3, w)}ch`; inp.setAttribute('aria-label', 'Lücke ' + (i + 1)); inputs.push(inp); add(line, inp);
+      // the gap starts as wide as its longest answer and grows with what the child types (2.2: "1234" showed as "123")
+      sizeGap(inp, Math.max(2, ...item.answers[i].map(a => [...String(a)].length)));
+      inp.setAttribute('aria-label', 'Lücke ' + (i + 1)); inputs.push(inp); add(line, el('span', { class: 'gapw' }, tail, inp, head));
       inp.addEventListener('focus', () => { at = i; });
       inp.addEventListener('input', update);
     }
@@ -1368,7 +1401,9 @@ RENDER.dictation = ctx => {
 /** the number field with a row of keys the phone's number pad may lack: − / , space (mixed numbers) % */
 function numField(ctx, item, onEnter) {
   const inp = textInput(ctx, 'Zahl', onEnter);
-  inp.setAttribute('inputmode', 'decimal'); inp.classList.add('numin'); inp.setAttribute('aria-label', 'Deine Zahl');
+  // keys: false (times tables): whole numbers only, the phone's digit pad and no extra key row
+  const plain = item.keys === false;
+  inp.setAttribute('inputmode', plain ? 'numeric' : 'decimal'); inp.classList.add('numin'); inp.setAttribute('aria-label', 'Deine Zahl');
   const put = s => {
     const a = inp.selectionStart == null ? inp.value.length : inp.selectionStart, b = inp.selectionEnd == null ? a : inp.selectionEnd;
     inp.setRangeText(s, a, b, 'end');
@@ -1378,7 +1413,7 @@ function numField(ctx, item, onEnter) {
   const key = (label, s, aria) => { const b = el('button', { class: 'nkey', type: 'button', 'aria-label': aria, onclick: () => put(s) }, label); b.addEventListener('mousedown', e => e.preventDefault()); return b; };
   const suffix = item.form === 'pct' ? '%' : item.unit || '';
   return [el('div', { class: 'numrow' }, inp, suffix ? el('span', { class: 'unit' }, suffix) : null),
-    el('div', { class: 'numkeys' }, key('−', '-', 'Minus'), key('/', '/', 'Bruchstrich'), key(',', ',', 'Komma'), key('␣', ' ', 'Leerzeichen, z. B. für 1 3/4'), item.form === 'pct' ? null : key('%', '%', 'Prozent'))];
+    plain ? null : el('div', { class: 'numkeys' }, key('−', '-', 'Minus'), key('/', '/', 'Bruchstrich'), key(',', ',', 'Komma'), key('␣', ' ', 'Leerzeichen, z. B. für 1 3/4'), item.form === 'pct' ? null : key('%', '%', 'Prozent'))];
 }
 /** check a typed number; false when there is nothing to check yet */
 function numDone(ctx, item, value) {
@@ -1481,7 +1516,7 @@ function viewSummary() {
   }
   if (S.weekDone) { const w = weekWin(S.weekDone); add(box, el('div', { class: 'card center weekwin' }, el('b', null, w.title), el('p', null, w.where))); }
   if (S.wrongKeys.length) {
-    const c = el('div', { class: 'card' }, el('h3', null, 'Diese Fragen kommen wieder:'), el('p', { class: 'small muted' }, 'Im Rückkampf oder bei „Meine Fehler besiegen“.'));
+    const c = el('div', { class: 'card' }, el('h3', null, 'Diese Fragen kommen wieder:'), el('p', { class: 'small muted' }, Gm && Gm.perfect ? 'Wenn du diesen Kampf nochmal spielst – gleich oder morgen.' : 'Im Rückkampf oder bei „Meine Fehler besiegen“.'));
     for (const k of S.wrongKeys) { const e = entryByKey(k); if (e) add(c, el('div', { class: 'list-item' }, el('div', { class: 'spacer pre' }, itemLabel(e.item), el('div', { class: 'small muted' }, correctLabel(e.item))))); }
     add(box, c);
   }
@@ -1501,6 +1536,11 @@ function nextStep(Gm) {
       const st = Q.questState(fd.pack, fd.q), f = st.fights.find(x => !x.won);
       if (f) return { label: '⚔️ Nächster Kampf: ' + f.title, fn: () => startSession('fight', [Gm.pid, Gm.qid, f.id].join('#')) };
       if (st.bossOpen && !st.bossWon) return { label: '👑 Auf zum Endgegner!', fn: () => startSession('boss', Gm.pid + '#' + Gm.qid) };
+      if (st.perfect) { // times tables: the next coin still open today (not the fight just played)
+        const cf = st.fights.find(x => x.coins && !(Gm.kind === 'fight' && x.id === Gm.fid));
+        if (cf) return { label: '⚔️ Nächster Kampf: ' + cf.title, fn: () => startSession('fight', [Gm.pid, Gm.qid, cf.id].join('#')) };
+        if (st.bossOpen && st.bossCoins && Gm.kind !== 'boss') return { label: '👑 Endgegner: 🪙 1 bei 100 %', fn: () => startSession('boss', Gm.pid + '#' + Gm.qid) };
+      }
       const later = Q.questsOf(fd.pack).find(q => q.id !== fd.q.id && !Q.questState(fd.pack, q).cleared);
       if (later && !isDaily(fd.pack)) return { label: '🗺️ Nächste Quest: ' + later.title, fn: () => { S = null; go('quest', fd.pack.id + '#' + later.id); } };
     }
@@ -1538,7 +1578,7 @@ function viewParent() {
   // exams
   const exams = el('div', { class: 'card' }, el('h3', null, 'Packs and test dates'));
   if (!Object.keys(cur.packs).length) add(exams, el('p', { class: 'muted' }, 'No pack yet for ' + p.name + '.'));
-  const removeBtn = pack => el('button', { class: 'btn-sm btn-danger', onclick: () => { if (confirm(`Remove "${pack.title}" for ${p.name}? Progress for its items is kept in case you import it again.`)) { delete cur.packs[pack.id]; savePacks(); go('parent'); } } }, 'Remove');
+  const removeBtn = pack => el('button', { class: 'btn-sm btn-danger', onclick: () => { if (confirm(`Remove "${pack.title}" for ${p.name}? It stays removed when you import the update file (you can bring it back there). Progress for its items is kept.`)) { delete cur.packs[pack.id]; (cur.prog.removed = cur.prog.removed || {})[pack.id] = Date.now(); saveProg(); savePacks(); go('parent'); } } }, 'Remove');
   const recaps = Object.values(cur.packs).filter(isDaily).sort((a, b) => b.daily.date.localeCompare(a.daily.date));
   for (const pack of Object.values(cur.packs).filter(pk => !isDaily(pk))) {
     const d = examDateOf(pack) || '';
@@ -1597,6 +1637,14 @@ function viewParent() {
   const fc2 = el('div', { class: 'card' }, el('h3', null, 'Fights for ' + p.name),
     el('p', { class: 'small muted' }, 'Every question is one round against the bad guy. 70 % right wins the fight. Each question carries a coin until it is won once: right within the time = 1 coin = 1 Home Assistant point. The time depends on the kind of question; this factor makes it longer or shorter for this child.'),
     el('p', { class: 'small' }, 'Time for the coin'), tf);
+  // packs with a coin per fight (times tables): their own time, so a fast child gets less time there only
+  for (const pk of Object.values(cur.packs).filter(Q.perfectPack)) {
+    const base = Q.itemTime(pk.items.find(i => !i.more) || pk.items[0]), tfp = st.tfp || {}, curF = +tfp[pk.id] || 0;
+    const opts = [[0, `as above (${Math.round(base * (+st.tf || 1))} s)`]].concat([0.5, 0.625, 0.75, 1, 1.25, 1.5, 2].map(v => [v, `${Math.round(base * v * 10) / 10} s per question`]));
+    add(fc2, el('p', { class: 'small' }, `${pk.title}: time per question (coin only at 100 % in time)`),
+      el('select', { onchange: e => { st.tfp = Object.assign({}, st.tfp, { [pk.id]: +e.target.value || undefined }); saveProg(); toast('Saved'); } },
+        opts.map(([v, l]) => el('option', { value: v, selected: curF === v }, l))));
+  }
   // German → foreign-language questions: per subject, off by default (only if a pack has such items)
   const dirSubj = subjects().filter(sj => packsOf(sj).some(Q.hasDir));
   if (dirSubj.length) {
@@ -1724,6 +1772,13 @@ function viewImport() {
     if (dup) { add(out, el('div', { class: 'fb wrong' }, el('div', { class: 'title' }, 'Two packs have the same id: ' + dup))); return; }
     list.forEach(normalizePack);
     const warns = [...new Set(res.flatMap(r => r.v.warns))];
+    if (list.some(pk => pk.for) && !list.every(pk => pk.for)) { // half update file, half not: refuse, never guess whose the rest is
+      add(out, el('div', { class: 'fb wrong' }, el('div', { class: 'title' }, 'Some packs say whose they are, others do not'),
+        list.filter(pk => !pk.for).map(pk => el('div', { class: 'small' }, '• no "for": ' + (pk.title || pk.id))),
+        el('p', { class: 'small' }, 'Send these lines back to Claude and ask for a corrected file.')));
+      return;
+    }
+    if (list.every(pk => pk.for)) { updateImport(out, p, list, warns); return; } // the update file: every pack says whose it is
     const checks = meta.profiles.map(pr => el('label', { class: 'list-item' }, el('input', { type: 'checkbox', value: pr.id, checked: pr.id === meta.active, style: 'width:auto' }), pr.emoji + ' ' + pr.name));
     let info;
     if (list.length === 1) {
@@ -1746,12 +1801,8 @@ function viewImport() {
             if (old) { const oldIds = new Set(old.items.map(i => i.id)); const nNew = pk.items.filter(i => !oldIds.has(i.id)).length; notes.push(`updated (${nNew} new items, progress kept)`); }
             packs[pk.id] = pk;
             // an archived recap comes back: its coins stay paid, and it leaves the archive (it is a normal recap again)
-            const pg = store.get('lz.prog.' + pid, null), ai = pg && pg.dayArchive ? pg.dayArchive.findIndex(a => a.id === pk.id) : -1;
-            if (ai >= 0) {
-              pg.items = pg.items || {};
-              for (const id of pg.dayArchive[ai].c || []) { const k = pk.id + '/' + id; pg.items[k] = pg.items[k] || newRec(); pg.items[k].coin = pg.items[k].coin || Date.now(); }
-              pg.dayArchive.splice(ai, 1); store.set('lz.prog.' + pid, pg);
-            }
+            const pg = store.get('lz.prog.' + pid, null);
+            if (pg && bringBack(pg, pk)) store.set('lz.prog.' + pid, pg);
           }
           if (!store.set('lz.packs.' + pid, packs)) { cur = null; return; } // store.set shows the error; no success toast
         }
@@ -1761,6 +1812,117 @@ function viewImport() {
   add(box, el('div', { class: 'card' }, el('p', { class: 'small muted' }, 'Choose the .json file Claude made, or paste its text.'),
     el('button', { class: 'btn-pri', onclick: () => file.click() }, 'Choose file'), file, el('p'), ta, el('p'), el('button', { onclick: () => check() }, 'Check pasted text')), out);
   return box;
+}
+/* The update file (Lernzeit-Update.json): a bundle whose packs all carry "for": ["Anna"] … Each name goes to the profile
+   of that name on this phone (or the one the parent picked last time, meta.kidMap); the parent can change it here.
+   Unchanged packs are skipped; packs the parent archived (old daily recaps) stay archived; nothing is ever deleted. */
+const firstName = s => String(s || '').trim().toLowerCase().split(/\s+/)[0] || '';
+/** a pack imported on purpose: an archived recap leaves the archive (its coins stay paid), a removed pack is wanted again.
+    The update version (pg.upd) stays: an older update file must still count as older. Changes pg (lz.prog.<pid>) in place; true if it changed */
+function bringBack(pg, pk) {
+  let ch = false;
+  const ai = pg.dayArchive ? pg.dayArchive.findIndex(a => a.id === pk.id) : -1;
+  if (ai >= 0) {
+    pg.items = pg.items || {};
+    for (const id of pg.dayArchive[ai].c || []) { const k = pk.id + '/' + id; pg.items[k] = pg.items[k] || newRec(); pg.items[k].coin = pg.items[k].coin || Date.now(); }
+    pg.dayArchive.splice(ai, 1); ch = true;
+  }
+  if (pg.removed && pg.removed[pk.id]) { delete pg.removed[pk.id]; ch = true; }
+  return ch;
+}
+function kidProfile(name) {
+  const k = firstName(name), m = (meta.kidMap || {})[k];
+  if (m === '-') return null; // the parent said: not on this phone
+  if (m && meta.profiles.some(p => p.id === m)) return m;
+  const p = meta.profiles.find(pr => firstName(pr.name) === k);
+  return p ? p.id : null;
+}
+/** what an import would do for one profile: new, updated, same, archived (old recap), removed (by the parent),
+    older (this phone has the pack from a later update file: importing would bring back old questions) */
+function importPlan(pid, pks, ver) {
+  const packs = store.get('lz.packs.' + pid, {}), pg = store.get('lz.prog.' + pid, null) || {};
+  return pks.map(pk => {
+    const old = packs[pk.id], had = (pg.upd || {})[pk.id];
+    if (!old && (pg.dayArchive || []).some(a => a.id === pk.id)) return { pk, st: 'archived' };
+    if (!old && (pg.removed || {})[pk.id]) return { pk, st: 'removed' };
+    if (!old) return { pk, st: 'new' };
+    if (JSON.stringify(old) === JSON.stringify(pk)) return { pk, st: 'same' };
+    if (ver && had && had > ver) return { pk, st: 'older', had };
+    const oldIds = new Set(old.items.map(i => i.id));
+    return { pk, st: 'updated', nNew: pk.items.filter(i => !oldIds.has(i.id)).length };
+  });
+}
+function updateImport(out, bundle, list, warns) {
+  const names = [...new Set(list.flatMap(pk => pk.for.map(firstName)))];
+  const label = n => list.flatMap(pk => pk.for).find(x => firstName(x) === n) || n;
+  const pick = {}; for (const n of names) pick[n] = kidProfile(n);
+  const touched = new Set(); // names whose profile the parent chose here
+  // the real update file (bundle with a version): archived recaps and removed packs stay away unless ticked; a single pack file brings them back
+  const ver = bundle && bundle.format === 'lernpack-bundle-1' && bundle.version ? String(bundle.version) : '', isUpd = !!ver;
+  const extra = {}; // `${pid}|${packId}` -> ticked: bring back (archived/removed) or import anyway (older)
+  const tick = (pid, r) => { const k = pid + '|' + r.pk.id; if (!(k in extra)) extra[k] = r.st !== 'older' && !isUpd; return k; };
+  const mineOf = pr => list.filter(pk => pk.for.some(n => pick[firstName(n)] === pr.id));
+  const XTXT = { archived: 'archived recap – bring back', removed: 'removed on this phone – bring back', older: 'OLDER than on this phone – import anyway' };
+  const plan = el('div');
+  const draw = () => {
+    plan.innerHTML = '';
+    let older = 0, latest = '';
+    for (const pr of meta.profiles) {
+      const mine = mineOf(pr); if (!mine.length) continue;
+      const rows = importPlan(pr.id, mine, ver), c = st => rows.filter(r => r.st === st).length;
+      older += c('older'); rows.forEach(r => { if (r.had && r.had > latest) latest = r.had; });
+      add(plan, el('div', { class: 'card' }, el('b', null, pr.emoji + ' ' + pr.name),
+        el('div', { class: 'small' }, [c('new') ? `${c('new')} new` : null, c('updated') ? `${c('updated')} updated` : null, c('same') ? `${c('same')} unchanged` : null,
+          c('archived') ? `${c('archived')} archived` : null, c('removed') ? `${c('removed')} removed` : null, c('older') ? `${c('older')} older (skipped)` : null].filter(Boolean).join(' · ')),
+        rows.filter(r => r.st === 'new' || r.st === 'updated').map(r => el('div', { class: 'small muted' }, `• ${r.st === 'new' ? 'new' : 'updated'}: ${isDaily(r.pk) ? 'Recap ' + fmtDate(r.pk.daily.date) + ' · ' : ''}${r.pk.title}${r.st === 'updated' && r.nNew ? ` (+${r.nNew} questions)` : ''}`)),
+        rows.filter(r => XTXT[r.st]).map(r => { const k = tick(pr.id, r); return el('label', { class: 'small', style: 'display:block' },
+          el('input', { type: 'checkbox', checked: extra[k], style: 'width:auto', onchange: e => { extra[k] = e.target.checked; } }),
+          ` ${isDaily(r.pk) ? 'Recap ' + fmtDate(r.pk.daily.date) + ' · ' : ''}${r.pk.title}: ${XTXT[r.st]}`); })));
+    }
+    if (older) plan.prepend(el('div', { class: 'fb wrong' }, el('div', { class: 'title' }, 'This file is OLDER than the update on this phone'),
+      el('div', { class: 'small' }, `File ${ver}, phone ${latest}. ${older} ${older === 1 ? 'pack was' : 'packs were'} skipped so the newer questions stay. Pick the newest Lernzeit-Update.json – or tick "import anyway" to go back on purpose.`)));
+    if (!plan.children.length) add(plan, el('p', { class: 'small muted' }, 'Nothing for the profiles on this phone. Pick a profile above.'));
+  };
+  const sel = names.map(n => el('label', { class: 'list-item' }, el('span', { class: 'spacer' }, `Packs for ${label(n)} →`),
+    el('select', { onchange: e => { pick[n] = e.target.value === '-' ? null : e.target.value; touched.add(n); draw(); } },
+      [el('option', { value: '-', selected: !pick[n] }, '– not on this phone –')].concat(meta.profiles.map(pr => el('option', { value: pr.id, selected: pick[n] === pr.id }, pr.emoji + ' ' + pr.name))))));
+  add(out, el('div', { class: 'fb right' }, el('div', { class: 'title' }, bundle.title || 'Lernzeit update'),
+    el('div', { class: 'small' }, `${list.length} packs${ver ? ' · version ' + ver : ''}`),
+    warns.length ? el('details', { class: 'small' }, el('summary', null, warns.length + ' notes'), warns.slice(0, 20).map(x => el('div', null, '• ' + x))) : null),
+    ...sel, plan, el('p'),
+    el('button', { class: 'btn-pri btn-big', onclick: () => {
+      const unmapped = names.filter(n => !pick[n]);
+      if (unmapped.length === names.length) { toast('Pick a profile first (Packs for … →).', 3500); return; }
+      // remember the choice: a picked profile, or "not on this phone" only when the parent chose it (a failed name match is no choice)
+      meta.kidMap = Object.assign({}, meta.kidMap);
+      for (const n of names) { if (pick[n]) meta.kidMap[n] = pick[n]; else if (touched.has(n)) meta.kidMap[n] = '-'; }
+      saveMeta();
+      let nNew = 0, nUpd = 0, nBack = 0, nStay = 0;
+      for (const pr of meta.profiles) {
+        const mine = mineOf(pr); if (!mine.length) continue;
+        const all = importPlan(pr.id, mine, ver);
+        const rows = all.filter(r => r.st === 'new' || r.st === 'updated' || (XTXT[r.st] && extra[pr.id + '|' + r.pk.id]));
+        nStay += all.filter(r => XTXT[r.st]).length - rows.filter(r => XTXT[r.st]).length;
+        const pg = store.get('lz.prog.' + pr.id, null) || {};
+        let pgCh = false;
+        if (ver) { pg.upd = pg.upd || {}; for (const r of all) if (r.st === 'same' && pg.upd[r.pk.id] !== ver) { pg.upd[r.pk.id] = ver; pgCh = true; } }
+        const packs = rows.length ? store.get('lz.packs.' + pr.id, {}) : null;
+        for (const r of rows) {
+          packs[r.pk.id] = r.pk;
+          if (XTXT[r.st]) { bringBack(pg, r.pk); nBack++; } else if (r.st === 'new') nNew++; else nUpd++;
+          if (ver) { pg.upd = pg.upd || {}; pg.upd[r.pk.id] = ver; }
+          pgCh = true;
+        }
+        // prog first: if the packs write then fails, a brought-back recap is only missing (offered as new next time) and its paid coins stay recorded
+        if (pgCh && !store.set('lz.prog.' + pr.id, pg)) { cur = null; return; } // store.set shows the error; no success toast
+        if (packs && !store.set('lz.packs.' + pr.id, packs)) { cur = null; return; }
+      }
+      const parts = [nNew + nUpd + nBack ? `Done: ${nNew} new, ${nUpd} updated${nBack ? `, ${nBack} back` : ''}` : 'Everything was already up to date',
+        nStay ? `${nStay} not imported (archived, removed or older)` : null,
+        unmapped.length ? `nothing for ${unmapped.map(label).join(', ')} (not on this phone)` : null].filter(Boolean);
+      cur = null; toast(parts.join(' · '), 4000); go('parent');
+    } }, 'Import update'));
+  draw();
 }
 // lz.assets / lz.assets2.<part> describe the graphics in this device's cache: device state, not part of a backup
 const backupKey = k => k.startsWith('lz.') && k !== 'lz.assets' && !k.startsWith('lz.assets2.');

@@ -24,6 +24,8 @@ Re-importing a pack with the same `id` replaces its content and keeps progress f
 | `topics` | no | `[{ "id", "title", "sheet" }]`. `sheet` is a short German rule sheet in simple markdown (see below). Topic ids used by items but missing here are added automatically. |
 | `fights` | no | Version 2.0: `[{ "id", "title", "items": [item ids] }]`. A fight is one bad guy: its questions are asked once each, 70 % right wins. 8–15 normal items per fight (not `more`), each item in one fight. Items in no fight get fights from their first topic automatically (ids `t:<topic>`). Keep fight ids stable across versions: a child's won fights are stored by id. |
 | `quests` | no | Version 2.0: `[{ "id", "title", "fights": [fight ids], "boss": [ids of more items], "noBoss": true }]`. Quest ids are unique in the pack, without `#`, and not `mehr` (the app's own quest of loose fights). A quest is a few fights (up to 6) with one theme, then its boss (end enemy). The boss fight takes the `boss` items (at most 10 per run) and opens when every fight of the quest is won; it pays 10 coins once. Fewer than 3 boss items: no boss, they join the last fight. Without `quests` the app makes quests of up to 6 fights (a pack with a test ahead: the test's fights first). |
+| `coins` | no | Version 2.2: `"fight"` = no coin per question; instead each fight pays **1 coin when every question is right within its time**, once per fight per day (the boss too, plus its 10 coins at the first win). Fights of such a pack never come back as rematches and their questions come in a new order every run. Made for times tables: one fight = one table. The parent page gets a time setting per child for such a pack. |
+| `for` | no | Version 2.2: first names of the children the pack is for, e.g. `["Anna"]` or `["Anna", "Ben"]`. Used by the update file (see "Several packs in one file"). |
 | `fehlerarten` | no | Mistake types: `[{ "id", "title", "rule", "tests", "examples" }]`. `rule` is one or two German sentences (simple markdown). `tests` = how often this mistake happened in the child's real, corrected tests. `examples` = up to 3 examples, each a string or a `{ "wrong", "right" }` pair. Items point to them with `fehler`. The app shows the child's most frequent mistake types and trains them in "Meine Fehler besiegen". |
 
 ## Fields every item can have
@@ -96,6 +98,8 @@ The app reads the child's number with dot or comma, `−` or `-`, brackets (`(�
 
 `answer` may be a list of equally right answers (also with `exact`, e.g. `["5/4", "1 1/4"]`). `traps`: a list `[{ "answer": "64", "msg": "…", "fehler": ["potenz-minus"] }]` = typical wrong answers with a targeted message and mistake types (`fehler` is a list). Without a matching trap the app still says "Achte auf das Vorzeichen!" when only the sign is wrong, "Achte auf das Prozentzeichen!" when only the % is missing or extra, "Das ist nur der Zähler" when only the numerator of a fraction answer was typed, and points at the place value when only the comma or the zeros are wrong (for answers written as whole numbers or decimals). A mixed number whose fraction part still holds a whole (`2 7/5`) is half right with its own message. `between`: `["1/11", "1/9"]` = any number strictly between the two counts; `answer` is then required as one example. With `form: "pct"` the bounds, like the answer, may be written without "%".
 
+`keys: false` (version 2.2, only with `form: "int"` and answers that are whole numbers from 0 up): the phone's digit pad without the extra key row (− / , ␣ %), for plain whole-number drills such as times tables.
+
 ### `order`: put numbers in order (version 2.1)
 `seq` = 3–8 numbers **in the right order** (rising or falling), all different in value, optional `prompt`. The default prompt follows the direction of `seq`: "… Beginne mit der kleinsten Zahl." or "… mit der größten Zahl.". Entries the app cannot read as one number (terms like `2³`) need a `prompt` that says the direction. The child taps them in order. Right order = right; one pair of neighbours swapped = half right.
 
@@ -106,6 +110,8 @@ The app reads the child's number with dot or comma, `−` or `-`, brackets (`(�
 
 ### `figure` (on `num`, `choice` and `typed`, version 2.1)
 `{ "kind": "grid", "rows": 3, "cols": 8, "shaded": [0, 5, 9] }` (cells counted row by row from the top left) or `{ "kind": "circle", "parts": 12, "shaded": [0, 1, 2] }` (sectors clockwise from 12 o'clock). For "Welcher Anteil ist gefärbt?" and pictures of Erweitern and Kürzen.
+
+Version 2.2, a Hundertertafel (10 columns): `{ "kind": "hundred", "start": 301, "rows": [3, 5], "show": [331, 335, 341], "mark": 347, "shaded": [] }`. `start` = the number in the top left cell of the whole table, `rows` = [first, last] row to draw, both included (0–9, default [0, 9]; `[3, 5]` draws rows 3, 4 and 5), `show` = the numbers printed (default: all), `hide` = numbers left empty, `mark` = the cell with a yellow "?" (say "das gelbe Feld" in the prompt), `shaded` = light yellow cells. All numbers must be inside the drawn rows.
 
 ## Daily recaps (`daily`)
 A daily recap is a small pack about what one child did in school on one day in one subject, made from photos of that day's exercise book, worksheet or board. It tests the day's work, so 8–15 items is plenty.
@@ -126,6 +132,8 @@ The parent page can archive recaps older than 60 days: their items and answers a
 - `{ "format": "lernpack-bundle-1", "packs": [ {pack}, {pack} ] }`.
 
 Each pack is checked on its own; the file is refused if any pack has an error or two packs share an `id`. The parent picks the profiles once for all packs in the file.
+
+**The update file** (version 2.2): a bundle in which **every** pack has `for`, e.g. `{ "format": "lernpack-bundle-1", "title": "Lernzeit-Update", "version": "2026-12-06", "packs": [ … ] }`. It holds the current packs of all children, so the parent always imports the same one file on every phone. The app sends each name to the profile of that name on this phone (first name, case ignored; the parent can pick another profile or "not on this phone", and the choice is remembered). Per profile it shows what is new, updated, unchanged, archived, removed or older, imports only new and changed packs (progress is kept) and never deletes anything. Daily recaps the parent archived and packs the parent removed stay away; a tick ("bring back") imports them again. Every file whose packs all carry `for` takes this route, also a single pack: then "bring back" is ticked already. The app remembers the `version` of the update file each pack came from; a file with an older `version` does not overwrite newer packs unless the parent ticks "import anyway". A file in which only some packs have `for` is refused.
 
 ## Sheet markdown
 `## Heading`, paragraphs, `**bold**`, `- ` bullet lists, `1. ` numbered lists and `| a | b |` tables. Nothing else (no HTML, no links, no images).

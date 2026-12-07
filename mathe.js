@@ -253,19 +253,45 @@ const MX = (() => {
       }
       return svg;
     }
+    if (f.kind === 'hundred') { // a Hundertertafel (10 columns) or a window of its rows
+      const [r0, r1] = rowsOf(f), W = 34, Hc = 28, n = r1 - r0 + 1;
+      const shown = f.show ? new Set(list(f.show)) : null, hide = new Set(list(f.hide)), marks = new Set(list(f.mark)), sh = new Set(list(f.shaded));
+      const svg = sv('svg', { viewBox: `-2 -2 ${10 * W + 4} ${n * Hc + 4}`, class: 'fig hundred', role: 'img', 'aria-label': 'Hundertertafel' });
+      for (let r = r0; r <= r1; r++) for (let c = 0; c < 10; c++) {
+        const v = f.start + 10 * r + c, x = c * W, y = (r - r0) * Hc, mk = marks.has(v);
+        svg.append(sv('rect', { x, y, width: W, height: Hc, class: mk ? 'mark' : sh.has(v) ? 'on' : 'off' }));
+        const txt = mk ? '?' : hide.has(v) || (shown && !shown.has(v)) ? '' : String(v);
+        if (txt) svg.append(sv('text', { x: x + W / 2, y: y + Hc / 2 + 4.5, 'text-anchor': 'middle', class: mk ? 'q' : '' }, txt));
+      }
+      return svg;
+    }
     return null;
   }
+  /** rows of a Hundertertafel figure: [first, last], 0–9 */
+  function rowsOf(f) { const r = Array.isArray(f.rows) ? f.rows : [0, 9]; return [r[0], r[1]]; }
 
   /* ---------------------------------------------------------------- pack check (validatePack) */
   function validate(it) {
     const errs = [], E = m => errs.push(`Item ${it.id}: ${m}`);
-    if (it.figure != null) {
+    if (it.figure != null && it.figure && it.figure.kind === 'hundred') {
+      const f = it.figure, st = f.start, rr = f.rows == null ? [0, 9] : f.rows;
+      const okRows = Array.isArray(rr) && rr.length === 2 && rr.every(x => Number.isInteger(x) && x >= 0 && x <= 9) && rr[0] <= rr[1];
+      if (!Number.isInteger(st) || st < 0 || st > 991 || !okRows) E('"figure" hundred: "start" (0–991) und "rows" [von, bis] (0–9) prüfen.');
+      else {
+        const lo = st + 10 * rr[0], hi = st + 10 * rr[1] + 9, inR = v => Number.isInteger(v) && v >= lo && v <= hi;
+        for (const k of ['show', 'hide', 'mark', 'shaded']) if (f[k] != null && !(Array.isArray(f[k]) ? f[k] : [f[k]]).every(inR)) E(`"figure" hundred: "${k}" enthält Zahlen außerhalb von ${lo}–${hi}.`);
+      }
+    } else if (it.figure != null) {
       const f = it.figure, n = f && f.kind === 'grid' ? f.rows * f.cols : f && f.kind === 'circle' ? f.parts : 0;
       const okDim = f && (f.kind === 'grid' ? [f.rows, f.cols].every(x => Number.isInteger(x) && x >= 1 && x <= 12) : f.kind === 'circle' ? Number.isInteger(f.parts) && f.parts >= 1 && f.parts <= 36 : false);
       if (!okDim || !list(f.shaded).every(i => Number.isInteger(i) && i >= 0 && i < n)) E('"figure" ist falsch (grid: rows, cols 1–12; circle: parts 1–36; shaded: gültige Nummern).');
     }
     if (it.figure != null && !['num', 'choice', 'typed'].includes(it.type)) E('"figure" wird nur bei num, choice und typed gezeigt.');
     if (!['num', 'order', 'numline'].includes(it.type)) return errs; // other types: only the figure is maths
+    if (it.keys != null && it.keys !== false) E('"keys" darf nur false sein (keine Extra-Tasten, nur ganze Zahlen).');
+    if (it.keys === false && it.form !== 'int') E('"keys": false geht nur mit "form": "int".');
+    // the phone's digit pad has no minus (iOS) and no fraction bar: keys:false only for whole numbers from 0 up
+    if (it.keys === false && ![...list(it.answer), ...list(it.between)].every(x => /^\d+$/.test(String(x).replace(/\s+/g, '')))) E('"keys": false geht nur, wenn jede Antwort eine ganze Zahl ab 0 ist (das Ziffernfeld hat kein Minus).');
     const form = it.form || 'any';
     if (it.form != null && !FORMS.includes(it.form)) E(`"form" muss eins von ${FORMS.join(', ')} sein.`);
     // "12.000" in a pack is a decimal for the app (12) – almost surely not what the author meant

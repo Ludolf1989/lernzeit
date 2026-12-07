@@ -133,12 +133,19 @@ const Q = (() => {
   const recOf = (pack, id) => cur.prog.items[pack.id + '/' + id];
   /** due items of a won fight: its bad guy is back when 3 of them (or all, in a small fight) are due */
   function dueIds(pack, f) { const t = Date.now(); return f.ids.filter(id => { const r = recOf(pack, id); return r && r.seen && r.due <= t; }); }
-  function isBack(pack, f) { const r = fightRec(pack, f.id); if (!r || !r.won) return false; const d = dueIds(pack, f).length; return d >= Math.min(3, f.ids.length); }
+  /* a pack with coins: "fight" (times tables): a fight pays 1 coin when every question is right in time, once per day.
+     Its questions pay no coin of their own, and its fights never come back as rematches (daily practice is the repeat). */
+  const perfectPack = pack => !!pack && pack.coins === 'fight';
+  const coinKey = (pack, fid) => pack.id + '#' + fid; // a boss: 'boss:' + quest id
+  const coinToday = (pack, fid) => ((cur.prog.fightCoin || {})[coinKey(pack, fid)] === dayStr());
+  function isBack(pack, f) { if (perfectPack(pack)) return false; const r = fightRec(pack, f.id); if (!r || !r.won) return false; const d = dueIds(pack, f).length; return d >= Math.min(3, f.ids.length); }
   const coinsLeft = (pack, ids) => ids.filter(id => { const r = recOf(pack, id); return !(r && r.coin); }).length;
   function questState(pack, q) {
-    const fights = q.fights.map(f => { const r = fightRec(pack, f.id) || {}; return Object.assign({}, f, { won: !!r.won, stars: r.stars || 0, coins: coinsLeft(pack, f.ids), back: isBack(pack, f) }); });
+    const pf = perfectPack(pack);
+    const fights = q.fights.map(f => { const r = fightRec(pack, f.id) || {}; return Object.assign({}, f, { won: !!r.won, stars: r.stars || 0, coins: pf ? (coinToday(pack, f.id) ? 0 : 1) : coinsLeft(pack, f.ids), back: isBack(pack, f) }); });
     const allWon = fights.every(f => f.won), br = bossRec(pack, q.id) || {};
-    return { fights, allWon, hasBoss: q.boss.length > 0, bossOpen: allWon && q.boss.length > 0, bossWon: !!br.won, bossCoins: coinsLeft(pack, q.boss),
+    return { fights, allWon, hasBoss: q.boss.length > 0, bossOpen: allWon && q.boss.length > 0, bossWon: !!br.won, perfect: pf,
+      bossCoins: pf ? (coinToday(pack, 'boss:' + q.id) ? 0 : 1) : coinsLeft(pack, q.boss),
       cleared: allWon && (!q.boss.length || !!br.won), won: fights.filter(f => f.won).length };
   }
   /** the boss's questions: at most 10 extra items, unseen and due ones first, then the weakest */
@@ -213,6 +220,6 @@ const Q = (() => {
   /** rematch / mistakes fights: a stable bad guy per fight id */
   const foeOf = seed => { const l = G.roster('bad'); return l.length ? l[hash(seed) % l.length] : null; };
 
-  return { fightsOf, questsOf, questState, bossIds, rematches, find, dueIds, isBack, coinsLeft, fightRec, bossRec, fkey, itemTime,
+  return { perfectPack, coinKey, coinToday, fightsOf, questsOf, questState, bossIds, rematches, find, dueIds, isBack, coinsLeft, fightRec, bossRec, fkey, itemTime,
     heroCost, heroRank, letterOf, sceneFor, foeFor, bossFor, foeOf, visible, hasDir, dirOn, hash, MAXF, BOSS_N };
 })();

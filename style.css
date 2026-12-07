@@ -76,6 +76,7 @@ textarea { min-height: 96px; resize: vertical; }
 .seg button.sel { border-color: var(--pri); background: #e8f3f7; font-weight: 600; }
 mark { background: #ffe39b; padding: 0 3px; border-radius: 4px; }
 .cloze { font-size: 1.15rem; line-height: 2.4; }
+.cloze .gapw { white-space: nowrap; }
 .cloze input { display: inline-block; width: auto; padding: 4px 8px; margin: 0 3px; border-radius: 8px; font-size: 1.05rem; text-align: center; }
 .cloze input.ok { border-color: var(--good); background: var(--good-bg); }
 .cloze input.no { border-color: var(--bad); background: var(--bad-bg); }
@@ -370,6 +371,12 @@ svg.nl { width: 100%; height: auto; display: block; touch-action: manipulation; 
 svg.fig { display: block; max-width: 260px; max-height: 200px; margin: 8px auto; }
 .fig rect, .fig path { stroke: var(--ink); stroke-width: 1.5; fill: #fff; }
 .fig .on { fill: var(--acc); }
+svg.fig.hundred { max-width: 100%; max-height: none; width: 100%; }
+.fig.hundred rect { stroke-width: 1; }
+.fig.hundred .on { fill: #ffe9a8; }
+.fig.hundred .mark { fill: #ffd43b; stroke-width: 2.5; }
+.fig.hundred text { font-size: 12.5px; font-weight: 600; fill: var(--ink); }
+.fig.hundred text.q { font-size: 16px; font-weight: 800; }
 .tile.ok { border-color: var(--good); background: var(--good-bg); }
 .tile.no { border-color: var(--bad); background: var(--bad-bg); }
 .nltarget { font-size: 1.25rem; margin: 2px 0 4px; }
