@@ -206,13 +206,14 @@ const G = (() => {
   const buzz = ms => { try { if (navigator.vibrate && !muted()) navigator.vibrate(ms); } catch (e) {} };
 
   /* ---------------------------------------------------------------- a fight */
+  /** health for a fight of n different questions (the 70 % rule above) */
+  function sizeOf(n) { const R = Math.max(1, Math.ceil(0.7 * n - 1e-9)), heroMax = U * Math.max(1, n - R + 1), foeMax = U * R; return { n, R, hitPct: 100 / R, punchPct: 100 / Math.max(1, n - R + 1), heroMax, foeMax }; }
   /** spec: { kind: fight|boss|rematch|fehler, pid, qid, fid, title, subj, foe, scene, idx, total, step } */
   function setup(Sx, spec) {
-    const g = gs(), n = new Set(Sx.queue.map(q => q.key)).size, R = Math.max(1, Math.ceil(0.7 * n - 1e-9));
+    const g = gs(), sz = sizeOf(new Set(Sx.queue.map(q => q.key)).size);
     const power = !!g.power; g.power = false;
-    const heroMax = U * Math.max(1, n - R + 1), foeMax = U * R;
-    Sx.game = Object.assign({}, spec, {
-      n, R, hitPct: 100 / R, punchPct: 100 / Math.max(1, n - R + 1), heroMax, foeMax, heroU: heroMax, foeU: foeMax, hp: 100, foeHp: 100, answered: new Set(), score: 0,
+    Sx.game = Object.assign({}, spec, sz, {
+      heroU: sz.heroMax, foeU: sz.foeMax, hp: 100, foeHp: 100, answered: new Set(), score: 0, okKeys: new Set(),
       dizzy: false, ko: false, won: false, ended: false, escaped: false, calm: false, kosHere: 0, power, throws: 0, row: 0, bestRow: 0,
       coins: { got: 0, slow: 0, lost: 0 }, drops: [], moveI: 0, start: Sx.queue.map(q => Object.assign({}, q)),
       hero: heroFor(spec.subj), intro: true, showEnd: 0, booked: false,
@@ -227,10 +228,18 @@ const G = (() => {
     saveProg();
     emit('fight-start', { kind: spec.kind });
   }
-  /** K.O.: the same fight again from the start (new order); coins already won stay won */
+  /** the questions a new run after a K.O. asks (2.3, the parent's rule): only those not yet answered right in time in this
+      fight (wrong, too slow, not reached). Times tables: all of them, their coin needs every question right in one run. */
+  function restartQueue(Gm) {
+    if (Gm.perfect) return Gm.start;
+    const keep = Gm.start.filter(q => !Gm.okKeys.has(q.key));
+    return keep.length ? keep : Gm.start;
+  }
+  /** K.O.: the fight again from the start (new order), with the open questions only; coins already won stay won */
   function restart(Sx) {
     const Gm = Sx.game;
-    Sx.queue = shuffle(Gm.start.map(q => Object.assign({}, q))); Sx.i = 0; // right/wrong/wrongKeys stay: they count the whole session (report, minutes)
+    Sx.queue = shuffle(restartQueue(Gm).map(q => Object.assign({}, q))); Sx.i = 0; // right/wrong/wrongKeys stay: they count the whole session (report, minutes)
+    Object.assign(Gm, sizeOf(new Set(Sx.queue.map(q => q.key)).size)); // fewer questions: the 70 % rule for the new size
     Object.assign(Gm, { heroU: Gm.heroMax, foeU: Gm.foeMax, hp: 100, foeHp: 100, answered: new Set(), score: 0, dizzy: false, dizzyShown: false, ko: false, row: 0, throws: 0, intro: true, showEnd: 0 });
     if (Gm.perfect) Object.assign(Gm.perfect, { got: 0, lost: false, why: null, awayShown: false }); // a new run: the coin is up for grabs again
     Gm.kosHere++;
@@ -349,6 +358,7 @@ const G = (() => {
     drawBag(Sx);
     let ready; const readyP = new Promise(r => { ready = r; });
     const begin = async () => {
+      if (!stg || stg.gen !== my) return; // the stage went away before the intro (fight left or started again at once)
       if (Gm.intro) {
         Gm.intro = false;
         await vsScreen(Sx);
@@ -423,6 +433,7 @@ const G = (() => {
     const out = { heroKo: false, won: false, ended: false };
     const key = ctx.entry.key, first = !Gm.answered.has(key);
     Gm.answered.add(key);
+    if (result === 'right' && !(Gm.coin && Gm.coin.key === key && Gm.coin.slow)) Gm.okKeys.add(key); // right in time: not asked again after a K.O.
     // coin
     const c = Gm.coin; let coinHow = null, piece = null;
     if (c && c.open && Gm.perfect) { // a piece of the run's coin: all n pieces = 1 real coin at the end (book)
@@ -568,19 +579,7 @@ const G = (() => {
       } else if (Gm.kind === 'boss') {
         const br = cur.prog.bosses[Gm.pid + '#' + Gm.qid] || (cur.prog.bosses[Gm.pid + '#' + Gm.qid] = { runs: 0 });
         g.bossWins++; g.bosses++;
-        if (!br.won) { // the quest's boss pays once: 10 coins on the ladder, 10 Home Assistant points
-          br.won = Date.now();
-          // a pack without "quests" names its quests after their first fight, and the blocks change when a test date
-          // comes or goes: the same boss questions under a new quest id pay no second bonus
-          const fq = Q.find(Gm.pid, Gm.qid), bids = fq ? fq.q.boss.map(String) : [];
-          const paid = cur.prog.bossPaid || (cur.prog.bossPaid = {}), pp = paid[Gm.pid] || (paid[Gm.pid] = []);
-          if (!bids.length || bids.some(id => !pp.includes(id))) {
-            res.bossPts = BOSS_PTS;
-            g.coins[Gm.subj] = (g.coins[Gm.subj] || 0) + BOSS_PTS;
-            addPoints(BOSS_PTS, 'Endgegner ' + nameOf(Gm.foe) + ' (' + (Gm.title || '') + ')');
-          }
-          for (const id of bids) if (!pp.includes(id)) pp.push(id);
-        }
+        if (!br.won) { br.won = Date.now(); const fq = Q.find(Gm.pid, Gm.qid); res.bossPts = bossBonus(Gm.pid, fq && fq.q, Gm.subj, Gm.foe, Gm.title); }
         br.stars = Math.max(br.stars || 0, res.stars); br.runs++; br.lastAt = Date.now();
         emit('boss-won', {});
       }
@@ -589,7 +588,10 @@ const G = (() => {
       g.winRow = 0;
       // tries are counted also before the first win (the parent report lists fights that keep being lost)
       if ((Gm.kind === 'fight' || Gm.kind === 'rematch') && Gm.answered.size) { const k = Gm.pid + '#' + Gm.fid, fr = cur.prog.fights[k] || (cur.prog.fights[k] = { runs: 0 }); fr.runs = (fr.runs || 0) + 1; fr.lastAt = Date.now(); }
+      // 2.3: a boss tried and lost is counted too: if its open questions are fixed later, it counts as beaten with its bonus (settle)
+      if (Gm.kind === 'boss' && Gm.answered.size) { const k = Gm.pid + '#' + Gm.qid, br = cur.prog.bosses[k] || (cur.prog.bosses[k] = { runs: 0 }); br.runs = (br.runs || 0) + 1; br.lastAt = Date.now(); }
     }
+    res.settled = settle(); // e.g. "Meine Fehler besiegen" fixed the last open questions of a lost fight
     const pf = Gm.perfect;
     if (pf && !pf.today && !pf.lost && !Gm.calm && pf.got >= Gm.n) {
       const pack = cur.packs[Gm.pid], fc = cur.prog.fightCoin || (cur.prog.fightCoin = {});
@@ -606,6 +608,48 @@ const G = (() => {
     Gm.res = res;
     saveProg();
     return res;
+  }
+  /** the quest's boss pays once: 10 coins on the ladder, 10 Home Assistant points. A pack without "quests" names its
+      quests after their first fight, and the blocks change when a test date comes or goes: the same boss questions
+      under a new quest id pay no second bonus. Returns the points paid (0 or BOSS_PTS). */
+  function bossBonus(pid, q, subj, foe, title) {
+    const g = gs(), bids = q ? q.boss.map(String) : [];
+    const paid = cur.prog.bossPaid || (cur.prog.bossPaid = {}), pp = paid[pid] || (paid[pid] = []);
+    let pts = 0;
+    if (!bids.length || bids.some(id => !pp.includes(id))) {
+      pts = BOSS_PTS;
+      g.coins[subj] = (g.coins[subj] || 0) + BOSS_PTS;
+      addPoints(BOSS_PTS, 'Endgegner ' + nameOf(foe) + ' (' + (title || '') + ')');
+    }
+    for (const id of bids) if (!pp.includes(id)) pp.push(id);
+    return pts;
+  }
+  /** 2.3, the parent's rule "no double work": a fight not won whose questions are all done (right in time, e.g. its
+      wrong ones fixed in "Meine Fehler besiegen") counts as won with 1 star instead of being played again. The same for
+      a boss once all its fights are won: with its bonus only if the child fought it before (never points without a
+      fight). Times tables are exempt (their coin needs one perfect run). Returns what was settled, for the summary. */
+  function settle() {
+    const out = [];
+    for (const pack of Object.values(cur.packs)) {
+      if (Q.perfectPack(pack)) continue;
+      for (const q of Q.questsOf(pack)) {
+        for (const f of q.fights) {
+          const k = pack.id + '#' + f.id, fr = cur.prog.fights[k];
+          if ((fr && fr.won) || !f.ids.length || Q.openIds(pack, f).length) continue;
+          const r = fr || (cur.prog.fights[k] = { runs: 0 });
+          r.won = Date.now(); r.stars = Math.max(r.stars || 0, 1); r.settled = true;
+          out.push({ kind: 'fight', pid: pack.id, qid: q.id, fid: f.id, title: f.title, foe: Q.foeFor(pack, q, q.fights.indexOf(f)), pts: 0 });
+          if (isDaily(pack)) dayDone(pack);
+        }
+        if (!q.boss.length || !q.fights.every(f => (cur.prog.fights[pack.id + '#' + f.id] || {}).won)) continue;
+        const bk = pack.id + '#' + q.id, br = cur.prog.bosses[bk];
+        if ((br && br.won) || Q.openOf(pack, q.boss).length) continue;
+        const b = br || (cur.prog.bosses[bk] = { runs: 0 }), foe = Q.bossFor(pack, q);
+        b.won = Date.now(); b.stars = Math.max(b.stars || 0, 1); b.settled = true;
+        out.push({ kind: 'boss', pid: pack.id, qid: q.id, fid: 'boss', title: q.title, foe, pts: b.runs > 0 ? bossBonus(pack.id, q, subjectOf(pack), foe, q.title + ' – Endgegner') : 0 });
+      }
+    }
+    return out;
   }
   /** a daily recap is done when every fight of it is won: stars = the lowest of its fights */
   function dayDone(pack) {
@@ -627,7 +671,8 @@ const G = (() => {
   /* ---------------------------------------------------------------- views */
   function koActions(Sx) {
     const Gm = Sx.game;
-    const out = [primaryBtn('Nochmal von vorn', () => { restart(Sx); render(); })];
+    const left = new Set(restartQueue(Gm).map(q => q.key)).size, all = new Set(Gm.start.map(q => q.key)).size;
+    const out = [primaryBtn(left < all ? `Nochmal: nur ${left === 1 ? 'die 1 offene Frage' : `die ${left} offenen Fragen`}` : 'Nochmal von vorn', () => { restart(Sx); render(); })];
     // from the 2nd K.O.: finish the questions without fighting (the fight counts as lost, no coins)
     if (Gm.kosHere >= 1) out.unshift(el('button', { onclick: () => { Gm.calm = true; Gm.ko = false; Gm.hp = 0; Sx.i++; render(); } }, 'Ohne Kampf weiter'));
     return out;
@@ -699,6 +744,6 @@ const G = (() => {
     loadAssets, installAssets, removeAssets, hasAssets: () => !!(A && Object.keys(A.m).length), assetParts: () => (A ? Object.keys(A.m) : []), assetInfo: p => A && A.m[p],
     gs, setup, restart, stage, onQuestion, onAnswer, stopTick, pauseCoin, leave, book, use, koActions, heroPicker, heroFor, unlockModal, summaryBlock,
     pointsOpen, addPoints, sfx, muted, emit, on: f => listeners.push(f), islandList, lootImg, faceSrc, portraitSrc, nameOf, emojiOf, roster, sceneIds,
-    helperIds, helperBtn, helperModal, migrateDays, fighter, LOOT, BAG_MAX, PARTS,
+    helperIds, helperBtn, helperModal, migrateDays, settle, fighter, LOOT, BAG_MAX, PARTS,
   };
 })();

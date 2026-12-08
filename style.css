@@ -1,5 +1,5 @@
 :root {
-  --bg: #f4f6fa; --card: #fff; --ink: #1d2433; --muted: #667085; --line: #e3e7ef;
+  --bg: #f4f6fa; --card: #fff; --ink: #1d2433; --muted: #4b5563; --line: #e3e7ef; /* 2.3: darker grey, readable on every phone */
   --pri: #1f6f8b; --pri-d: #17566c; --acc: #f4a259; --good: #2a9d5c; --good-bg: #e6f6ec;
   --bad: #d1495b; --bad-bg: #fdeaec; --part: #c98a12; --part-bg: #fff4dc; --radius: 16px;
   --tile: #eef2f8;
@@ -53,9 +53,9 @@ textarea { min-height: 96px; resize: vertical; }
 .topic .name { flex: 1; }
 .topic .bar { width: 90px; }
 .pill { font-size: .75rem; padding: 2px 8px; border-radius: 10px; background: var(--tile); color: var(--muted); white-space: nowrap; }
-.pill.good { background: var(--good-bg); color: var(--good); }
-.pill.bad { background: var(--bad-bg); color: var(--bad); }
-.pill.part { background: var(--part-bg); color: var(--part); }
+.pill.good { background: var(--good-bg); color: #17703c; } /* 2.3: darker text, at least 4.5 : 1 on its background */
+.pill.bad { background: var(--bad-bg); color: #b42335; }
+.pill.part { background: var(--part-bg); color: #8a5a00; }
 .badge { background: var(--acc); color: #fff; border-radius: 10px; padding: 1px 8px; font-size: .85rem; margin-left: 6px; }
 /* practice */
 .pbar { display: flex; align-items: center; gap: 12px; padding: 6px 0 10px; }
@@ -304,6 +304,7 @@ html.kb .hud .hp { height: 10px; }
 .quests .quest:last-child { border-bottom: 0; }
 .card.exam .quests { margin-top: 8px; background: #fff; border-radius: 12px; padding: 0 10px; }
 .card.exam .quests .quest { color: var(--ink); }
+.card.exam .quests .muted { color: var(--muted); } /* 2.3: the white list inside the blue test card had near-white grey text */
 .fights .fight { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .fights .fight:last-child { border-bottom: 0; }
 .fight .num { width: 22px; text-align: center; font-weight: 800; color: var(--muted); flex: none; }
@@ -383,3 +384,43 @@ svg.fig.hundred { max-width: 100%; max-height: none; width: 100%; }
 .nltarget { font-size: 1.25rem; margin: 2px 0 4px; }
 .nltarget b { font-size: 1.45rem; }
 .tile.ok:disabled, .tile.no:disabled { opacity: 1; }
+
+/* ---------- 2.3: folding cards (island page, parent page), parent tabs */
+.card.fold { padding: 0; overflow: hidden; }
+.fhead { width: 100%; display: flex; align-items: center; gap: 12px; text-align: left; font: inherit; color: var(--ink); background: transparent; border-radius: 0; padding: 12px 12px 12px 14px; min-height: 72px; }
+.fhead .ftext { flex: 1; min-width: 0; }
+.fhead .ftext b { display: block; line-height: 1.25; }
+.fhead .ftext .small { margin-top: 2px; }
+.fhead .ftext .pill { font-size: .78rem; white-space: normal; display: inline-block; max-width: 100%; line-height: 1.3; }
+.fstats { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; font-size: .82rem; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.fstats span { background: var(--tile); border-radius: 10px; padding: 2px 8px; }
+.chev { flex: none; width: 16px; text-align: center; font-size: 1.5rem; line-height: 1; color: var(--muted); transition: transform .2s; }
+.fold.open .chev { transform: rotate(90deg); }
+.fbody { display: none; padding: 0 14px 14px; border-top: 1px solid var(--line); }
+.fold.open .fbody { display: block; }
+.fbody > :first-child { margin-top: 10px; }
+.ftile { flex: none; width: 52px; height: 52px; border-radius: 14px; background: var(--tile); display: grid; place-items: center; font-size: 27px; line-height: 1; }
+.ftile.bad { background: var(--bad-bg); }
+.fpic { position: relative; flex: none; display: block; width: 52px; height: 52px; }
+.fpic .face.md { width: 52px; height: 52px; }
+.fbadge { position: absolute; right: -5px; bottom: -5px; width: 26px; height: 26px; border-radius: 50%; background: #fff; display: grid; place-items: center; font-size: 15px; line-height: 1; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+.fold.f-test { border-left: 5px solid var(--pri); }
+.fold.f-test.soon, .fold.f-lost, .fold.f-fehler { border-left: 5px solid var(--bad); }
+.fold.f-back { border-left: 5px solid var(--acc); }
+.fbody .quests { margin: 4px 0 0; }
+.fbody .fitrow { margin-top: 12px; }
+.daylist .day.lost { background: transparent; }
+.legend { margin: -4px 4px 6px; }
+details.more-q { margin-top: 6px; border-top: 1px solid var(--line); }
+details.more-q > summary { cursor: pointer; padding: 12px 2px 6px; color: var(--pri); font-weight: 600; }
+details.subj { border-top: 1px solid var(--line); }
+details.subj:first-of-type { border-top: 0; }
+details.subj > summary { display: flex; align-items: center; gap: 10px; padding: 12px 2px; cursor: pointer; font-weight: 650; list-style: none; }
+details.subj > summary::-webkit-details-marker { display: none; }
+details.subj > summary > span:first-child { flex: 1; }
+details.subj > summary::after { content: '›'; color: var(--muted); font-size: 1.3rem; line-height: 1; transition: transform .2s; }
+details.subj[open] > summary::after { transform: rotate(90deg); }
+details.subj .mist { margin-bottom: 8px; }
+.ptabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 6px; }
+.ptab { padding: 8px 14px; min-height: 42px; border-radius: 22px; background: #fff; border: 2px solid var(--line); font-weight: 600; font-size: .95rem; }
+.ptab.sel { background: var(--pri); border-color: var(--pri); color: #fff; }

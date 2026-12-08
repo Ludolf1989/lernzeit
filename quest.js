@@ -131,18 +131,33 @@ const Q = (() => {
 
   /* ---------------------------------------------------------------- state */
   const recOf = (pack, id) => cur.prog.items[pack.id + '/' + id];
-  /** due items of a won fight: its bad guy is back when 3 of them (or all, in a small fight) are due */
-  function dueIds(pack, f) { const t = Date.now(); return f.ids.filter(id => { const r = recOf(pack, id); return r && r.seen && r.due <= t; }); }
+  /** 2.3, the parent's rule: a question answered right in time is done and never comes back on its own; only wrong,
+      half right and too slow ones are asked again. rec.ok (2.3) = the last answer was right in time. Older answers:
+      right with its coin is done; right without a coin is done only from before the coins came (1.x, before
+      prog.migDays), else it was too slow or given without fighting after a K.O. */
+  function doneRec(r) {
+    if (!r || !r.seen) return false;
+    if (r.ok != null) return !!r.ok;
+    if (r.last !== 'right') return false;
+    return !!r.coin || (r.lastAt || 0) < (cur.prog.migDays || 0);
+  }
+  /** the questions of a list that are not done yet (wrong, too slow, or never answered) */
+  const openOf = (pack, ids) => ids.filter(id => !doneRec(recOf(pack, id)));
+  const openIds = (pack, f) => openOf(pack, f.ids);
   /* a pack with coins: "fight" (times tables): a fight pays 1 coin when every question is right in time, once per day.
      Its questions pay no coin of their own, and its fights never come back as rematches (daily practice is the repeat). */
   const perfectPack = pack => !!pack && pack.coins === 'fight';
   const coinKey = (pack, fid) => pack.id + '#' + fid; // a boss: 'boss:' + quest id
   const coinToday = (pack, fid) => ((cur.prog.fightCoin || {})[coinKey(pack, fid)] === dayStr());
-  function isBack(pack, f) { if (perfectPack(pack)) return false; const r = fightRec(pack, f.id); if (!r || !r.won) return false; const d = dueIds(pack, f).length; return d >= Math.min(3, f.ids.length); }
+  /** a won fight's bad guy is back while one of its questions is still open (wrong or too slow); the rematch asks only those */
+  function isBack(pack, f) { if (perfectPack(pack)) return false; const r = fightRec(pack, f.id); if (!r || !r.won) return false; return openIds(pack, f).length > 0; }
+  /** a fight tried and lost (under 70 % right, K.O., given up): its next try asks only the questions still open.
+      Nothing open any more: it is no lost fight (G.settle counts it as won) */
+  function isLost(pack, f) { if (perfectPack(pack)) return false; const r = fightRec(pack, f.id); return !!(r && !r.won && r.runs) && openIds(pack, f).length > 0; }
   const coinsLeft = (pack, ids) => ids.filter(id => { const r = recOf(pack, id); return !(r && r.coin); }).length;
   function questState(pack, q) {
     const pf = perfectPack(pack);
-    const fights = q.fights.map(f => { const r = fightRec(pack, f.id) || {}; return Object.assign({}, f, { won: !!r.won, stars: r.stars || 0, coins: pf ? (coinToday(pack, f.id) ? 0 : 1) : coinsLeft(pack, f.ids), back: isBack(pack, f) }); });
+    const fights = q.fights.map(f => { const r = fightRec(pack, f.id) || {}; return Object.assign({}, f, { won: !!r.won, stars: r.stars || 0, coins: pf ? (coinToday(pack, f.id) ? 0 : 1) : coinsLeft(pack, f.ids), back: isBack(pack, f), lost: isLost(pack, f), open: pf ? f.ids.length : openIds(pack, f).length }); });
     const allWon = fights.every(f => f.won), br = bossRec(pack, q.id) || {};
     return { fights, allWon, hasBoss: q.boss.length > 0, bossOpen: allWon && q.boss.length > 0, bossWon: !!br.won, perfect: pf,
       bossCoins: pf ? (coinToday(pack, 'boss:' + q.id) ? 0 : 1) : coinsLeft(pack, q.boss),
@@ -156,10 +171,16 @@ const Q = (() => {
     const rest = q.boss.filter(id => rec(id) && rec(id).seen && rec(id).due > t).sort((a, b) => (rec(a).box - rec(b).box) || (rec(a).due - rec(b).due));
     return due.concat(fresh, rest).slice(0, BOSS_N);
   }
-  /** every won fight of a subject whose bad guy is back */
+  /** every won fight of a subject whose bad guy is back: { pack, q, f, open: the question ids still open } */
   function rematches(subj) {
     const out = [];
-    for (const pack of packsOf(subj)) for (const q of questsOf(pack)) for (const f of q.fights) if (isBack(pack, f)) out.push({ pack, q, f, due: dueIds(pack, f).slice(0, MAXF) });
+    for (const pack of packsOf(subj)) for (const q of questsOf(pack)) for (const f of q.fights) if (isBack(pack, f)) out.push({ pack, q, f, open: openIds(pack, f) });
+    return out;
+  }
+  /** every fight of a subject that was tried and lost and still has open questions: { pack, q, f, open } */
+  function lostFights(subj) {
+    const out = [];
+    for (const pack of packsOf(subj)) for (const q of questsOf(pack)) for (const f of q.fights) if (isLost(pack, f)) out.push({ pack, q, f, open: openIds(pack, f) });
     return out;
   }
   function find(pid, qid, fid) {
@@ -220,6 +241,6 @@ const Q = (() => {
   /** rematch / mistakes fights: a stable bad guy per fight id */
   const foeOf = seed => { const l = G.roster('bad'); return l.length ? l[hash(seed) % l.length] : null; };
 
-  return { perfectPack, coinKey, coinToday, fightsOf, questsOf, questState, bossIds, rematches, find, dueIds, isBack, coinsLeft, fightRec, bossRec, fkey, itemTime,
+  return { perfectPack, coinKey, coinToday, fightsOf, questsOf, questState, bossIds, rematches, lostFights, find, doneRec, openOf, openIds, isBack, isLost, coinsLeft, fightRec, bossRec, fkey, itemTime,
     heroCost, heroRank, letterOf, sceneFor, foeFor, bossFor, foeOf, visible, hasDir, dirOn, hash, MAXF, BOSS_N };
 })();
