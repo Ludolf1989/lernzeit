@@ -211,7 +211,8 @@ const G = (() => {
   /** spec: { kind: fight|boss|rematch|fehler, pid, qid, fid, title, subj, foe, scene, idx, total, step } */
   function setup(Sx, spec) {
     const g = gs(), sz = sizeOf(new Set(Sx.queue.map(q => q.key)).size);
-    const power = !!g.power; g.power = false;
+    // 2.4: the Test-Check (timed) runs the test's own clock: a waiting power-up stays for the next real fight
+    const power = !spec.timed && !!g.power; if (!spec.timed) g.power = false;
     Sx.game = Object.assign({}, spec, sz, {
       heroU: sz.heroMax, foeU: sz.foeMax, hp: 100, foeHp: 100, answered: new Set(), score: 0, okKeys: new Set(),
       dizzy: false, ko: false, won: false, ended: false, escaped: false, calm: false, kosHere: 0, power, throws: 0, row: 0, bestRow: 0,
@@ -305,6 +306,7 @@ const G = (() => {
   function drawBag(Sx) {
     if (!stg) return;
     const Gm = Sx.game, g = gs(), b = stg.bag; b.innerHTML = '';
+    if (Gm.timed) return; // 2.4 Test-Check: like the test, no potions or throws
     for (const k of ['heal', 'time', 'throw']) {
       if (!g.bag[k]) continue;
       const img = lootImg(k);
@@ -323,9 +325,9 @@ const G = (() => {
   function vsScreen(Sx) {
     const Gm = Sx.game, w = world(), bg = w && w.vs && w.vs.length ? wsrc(w.vs[Q.hash(Gm.pid + Gm.fid) % w.vs.length]) : null;
     const coinsHere = Sx.queue.filter(q => { const e = entryByKey(q.key); return e && !Q.perfectPack(e.pack) && !(e.rec && e.rec.coin); }).length, pf = Gm.perfect;
-    const coinLine = pf ? (pf.today ? '🪙 heute schon geholt – morgen wieder' : `🪙 1 für ${Gm.n} von ${Gm.n} richtig in der Zeit`) : `🪙 ${coinsHere} zu holen`;
+    const coinLine = pf ? (pf.today ? '🪙 heute schon geholt – morgen wieder' : `🪙 1 für ${Gm.n} von ${Gm.n} richtig in der Zeit`) : Gm.timed ? '⏱ mit Zeit, wie im Test' : `🪙 ${coinsHere} zu holen`;
     const pic = (id, cls) => { const s = portraitSrc(id); return s ? el('img', { class: 'vsp ' + cls, src: s, alt: '' }) : el('div', { class: 'vsp emo ' + cls }, /^emo-/.test(id) ? emojiOf(id) : '🦸'); };
-    const what = Gm.kind === 'boss' ? '👑 Endgegner' : Gm.kind === 'rematch' ? '↻ Er ist zurück!' : Gm.kind === 'fehler' ? '🎯 Fehler besiegen' : (Gm.total > 1 ? `Kampf ${Gm.idx + 1} von ${Gm.total}` : 'Kampf');
+    const what = Gm.kind === 'boss' ? '👑 Endgegner' : Gm.kind === 'rematch' ? '↻ Er ist zurück!' : Gm.kind === 'fehler' ? '🎯 Fehler besiegen' : Gm.kind === 'check' ? '📝 Test-Check' : (Gm.total > 1 ? `Kampf ${Gm.idx + 1} von ${Gm.total}` : 'Kampf');
     const sp = el('div', { class: 'vsplash v2', style: bg ? `background-image:url(${bg})` : '' },
       pic(Gm.hero, 'l'), pic(Gm.foe, 'r'),
       el('div', { class: 'vsn l' }, nameOf(Gm.hero)), el('div', { class: 'vsn r' }, nameOf(Gm.foe)),
@@ -347,14 +349,16 @@ const G = (() => {
     const Gm = Sx.game, my = stg && stg.gen;
     const study = !!ctx.study, rec = ctx.entry.rec;
     const pf = Gm.perfect, noQ = !pf && Q.perfectPack(ctx.entry.pack); // a coins:"fight" item outside its own fight: no coin at all
-    const coin = !study && !Gm.calm && (pf ? !pf.today && !pf.lost : !noQ && !(rec && rec.coin));
+    const coin = !Gm.timed && !study && !Gm.calm && (pf ? !pf.today && !pf.lost : !noQ && !(rec && rec.coin));
+    // 2.4: a timed fight (the Test-Check) never pays a coin (also not one an old 1.x question never won): only the clock; too slow = open again
+    const clock = !coin && !!Gm.timed && !study && !Gm.calm && !noQ;
     const T = Q.itemTime(ctx.entry.item, ctx.mode || (ctx.q && ctx.q.mode)) * 1000 * tf(ctx.entry.pack && ctx.entry.pack.id || Gm.pid) * (Gm.power ? POWER : 1);
-    Gm.coin = coin ? { open: true, T, used: 0, slow: false, key: ctx.entry.key } : null;
+    Gm.coin = coin || clock ? { open: true, T, used: 0, slow: false, key: ctx.entry.key, clock } : null;
     const cn = Gm.coin;
     Gm.open = true;
-    stg.coinT.textContent = study ? '📖' : coin ? '🪙 ' + fmtS(T) : (pf && pf.lost) || noQ ? '🪙 –' : '🪙 ✓';
+    stg.coinT.textContent = study ? '📖' : coin ? '🪙 ' + fmtS(T) : clock ? '⏱ ' + fmtS(T) : (pf && pf.lost) || noQ ? '🪙 –' : '🪙 ✓';
     liveSx = Sx;
-    stg.coinT.className = 'coint' + (coin ? '' : ' none');
+    stg.coinT.className = 'coint' + (coin || clock ? '' : ' none');
     drawBag(Sx);
     let ready; const readyP = new Promise(r => { ready = r; });
     const begin = async () => {
@@ -389,8 +393,19 @@ const G = (() => {
       const c = Gm.coin;
       if (!c || !c.open || c.paused || !Gm.open || document.hidden || view !== 'practice' || !stg || stg.gen !== my) return;
       c.used += dt;
-      stg.coinT.textContent = '🪙 ' + fmtS(c.T - c.used);
+      stg.coinT.textContent = (c.clock ? '⏱ ' : '🪙 ') + fmtS(c.T - c.used);
       stg.coinT.classList.toggle('low', c.T - c.used < 5000);
+      if (c.used >= c.T && c.clock) { // a clock without a coin: the question counts as too slow and comes back, nothing else
+        c.open = false; c.slow = true; stopTick(); Gm.coins.slow++; // this fight's count only, the coin stats count real coins
+        // open again at once, so leaving now (✕, app closed) cannot keep it done; the answer still counts if it comes
+        const r = cur.prog.items[c.key]; if (r) { r.ok = false; r.ck = Date.now(); r.sl = (r.sl || 0) + 1; } // sl: the Test-Check asks it first next time
+        if (Sx.slowKeys && !Sx.slowKeys.includes(c.key)) Sx.slowKeys.push(c.key);
+        if (Gm.kind === 'check') (cur.prog.tcheck || (cur.prog.tcheck = {}))[Gm.pid] = dayStr(); // today's check is used
+        saveProg();
+        stg.coinT.textContent = '⏱ –'; stg.coinT.classList.add('none');
+        say('Zeit um – diese Frage kommt wieder.', 'warn', 1800); sfx('lost');
+        return;
+      }
       if (c.used >= c.T) { // time up: the bad guy fetches the coin, the question stays open
         c.open = false; c.slow = true; stopTick();
         Gm.coins.slow++; const g = gs();
@@ -441,6 +456,8 @@ const G = (() => {
       if (result === 'right') { coinHow = 'got'; Gm.perfect.got++; piece = `${Gm.perfect.got}/${Gm.n} 🪙`; } // pieces are no coins (session record)
       else { coinHow = 'lost'; if (!Gm.perfect.lost) Gm.perfect.why = 'wrong'; Gm.perfect.lost = true; Gm.coins.lost++; }
       emit('coin', { how: coinHow, piece: true });
+    } else if (c && c.open && c.clock) {
+      c.open = false; // a clock without a coin (Test-Check): in time or not, nothing to pay
     } else if (c && c.open) {
       c.open = false;
       if (result === 'right') { coinHow = 'got'; ctx.entry.rec.coin = Date.now(); Gm.coins.got++; g.coinStats.got++; isl(g, Gm.subj).got++; g.coins[Gm.subj] = (g.coins[Gm.subj] || 0) + 1; addPoints(1, 'Münzen: ' + Gm.subj); }
@@ -464,7 +481,8 @@ const G = (() => {
         Gm.foeU = Math.max(0, Gm.foeU - units); pct(Gm);
         s.pct = 100 * units / Gm.foeMax; s.foeHp = Gm.foeHp;
       } else {
-        if (Gm.dizzy || Gm.foeU <= 0) { s.bonus = true; return; } // bonus round: wrong answers cost nothing
+        // bonus round: wrong answers cost nothing. 2.4 Test-Check: never, so there is no K.O. and every question is asked once
+        if (Gm.dizzy || Gm.foeU <= 0 || Gm.kind === 'check') { s.bonus = true; return; }
         Gm.heroU = Math.max(0, Gm.heroU - units); pct(Gm);
         s.pct = 100 * units / Gm.heroMax; s.hp = Gm.hp;
         if (Gm.heroU <= 0) koAt = i;
@@ -475,7 +493,7 @@ const G = (() => {
     let drop = null;
     if (result === 'right') {
       Gm.row++; Gm.bestRow = Math.max(Gm.bestRow, Gm.row); g.rightRow++; g.bestRow = Math.max(g.bestRow, g.rightRow);
-      if (!Gm.calm && (Gm.row % 3 === 0 || Math.random() < DROP_P)) {
+      if (!Gm.calm && !Gm.timed && (Gm.row % 3 === 0 || Math.random() < DROP_P)) {
         let r = Math.random() * (LOOT.heal.w + LOOT.time.w + LOOT.throw.w), k = 'heal';
         for (const kk of ['heal', 'time', 'throw']) { r -= LOOT[kk].w; if (r < 0) { k = kk; break; } }
         if (g.bag[k] < BAG_MAX) { g.bag[k]++; drop = k; Gm.drops.push(k); }
@@ -523,7 +541,7 @@ const G = (() => {
       if (!live()) return;
       if (coinHow === 'lost' && !scenes.some(s => s.who === 'foe' && !s.skip)) { sfx('lost'); await ST.coinTake(sc.foe); if (live()) ST.moveTo(sc.foe, sc.foe.home, 600, 'walk').then(() => live() && ST.play(sc.foe, 'idle', { loop: true })); }
       if (out.heroKo) { say('K.O.!', 'ko', 4000); sfx('ko'); await ST.ko(sc.hero); return; }
-      if (Gm.dizzy && !Gm.dizzyShown) { Gm.dizzyShown = true; ST.dizzy(sc.foe, true); say('Er ist benommen! Bonusrunde: Münzen sammeln!', 'loot', 2600); sfx('win'); }
+      if (Gm.dizzy && !Gm.dizzyShown) { Gm.dizzyShown = true; ST.dizzy(sc.foe, true); say(Gm.timed ? 'Er ist benommen!' : 'Er ist benommen! Bonusrunde: Münzen sammeln!', 'loot', 2600); sfx('win'); }
       if (drop) { const img = lootImg(drop); if (img) ST.effect(img, 0.5, 0.45, 0.32, 900); ST.float('+1 ' + LOOT[drop].name, 0.5, 0.35, '#b2f2bb'); sfx('loot'); if (Gm.row % 3 === 0) say('3 in Folge – Beute!', 'loot', 1400); drawBag(Sx); }
       if (out.won) { sc.foe.dizzy = false; await ST.ko(sc.foe); if (live()) { say(Gm.kind === 'boss' ? 'ENDGEGNER BESIEGT!' : 'GEWONNEN!', 'loot', 3000); sfx('win'); ST.cheer(sc.hero); } }
       else if (Gm.escaped) { say('Knapp! Er ist entkommen …', 'warn', 2600); await ST.flee(sc.foe); }
@@ -566,9 +584,9 @@ const G = (() => {
     const Gm = Sx.game; if (!Gm || Gm.booked) return Gm && Gm.res;
     Gm.booked = true; delete cur.prog.openFight;
     const g = gs(), res = { won: Gm.won, stars: 0, coins: Gm.coins, drops: Gm.drops, bossPts: 0, unlock: null, power: false };
-    if (Gm.won) {
-      const share = Gm.score / Math.max(1, Gm.n);
-      res.stars = share >= 0.95 ? 3 : share >= 0.85 ? 2 : 1;
+    if (Gm.won) { const share = Gm.score / Math.max(1, Gm.n); res.stars = share >= 0.95 ? 3 : share >= 0.85 ? 2 : 1; }
+    if (Gm.kind === 'check') { /* 2.4 Test-Check: no fight for the game: no win, win row, power-up or fight record */ }
+    else if (Gm.won) {
       g.fightWins++; g.winRow++;
       if (g.winRow % 3 === 0) { g.power = true; res.power = true; emit('power-up', {}); }
       const pack = cur.packs[Gm.pid];
@@ -715,7 +733,8 @@ const G = (() => {
       add(box, el('p', { class: 'pts center' }, res.perfectCoin ? `🪙 +1 – alle ${n} richtig und schnell genug!`
         : pf.today ? `🪙 Die Münze für diesen Kampf hast du heute schon. Morgen gibt es sie wieder.`
         : `${ok} von ${n} richtig.${why ? ` Keine Münze, weil ${why}.` : ''} Für die Münze brauchst du alle ${n} richtig und jede in der Zeit – gleich nochmal oder morgen!`));
-    } else add(box, el('div', { class: 'stats three coins' },
+    } else if (Gm.kind === 'check') { const sl = (Sx.slowKeys || []).filter(k => !(Sx.wrongKeys || []).includes(k)).length; if (sl) add(box, el('p', { class: 'center' }, `⏳ ${sl} zu langsam`)); } // a wrong answer after the time is wrong, not slow
+    else add(box, el('div', { class: 'stats three coins' },
       el('div', { class: 'stat' }, el('b', null, '🪙 ' + res.coins.got), el('span', { class: 'small muted' }, 'gesammelt')),
       el('div', { class: 'stat' }, el('b', null, '⏳ ' + res.coins.slow), el('span', { class: 'small muted' }, 'zu langsam')),
       el('div', { class: 'stat' }, el('b', null, '😈 ' + res.coins.lost), el('span', { class: 'small muted' }, 'vom Gegner'))));
@@ -723,7 +742,7 @@ const G = (() => {
     if (res.drops.length) add(box, el('p', { class: 'small' }, '🎁 Beute: ' + res.drops.map(k => LOOT[k].icon + ' ' + LOOT[k].name).join(' · ')));
     if (res.power) add(box, el('p', { class: 'small' }, '⚡ 3 Siege in Folge: Im nächsten Kampf hast du 25 % mehr Zeit!'));
     const open = pointsOpen();
-    add(box, el('p', { class: 'small muted' }, `Insel ${Gm.subj}: ${g.coins[Gm.subj] || 0} 🪙 · offene Punkte: ${open} – Mama oder Papa tragen sie ein.`));
+    if (Gm.kind !== 'check') add(box, el('p', { class: 'small muted' }, `Insel ${Gm.subj}: ${g.coins[Gm.subj] || 0} 🪙 · offene Punkte: ${open} – Mama oder Papa tragen sie ein.`));
     if (res.unlock && !res.unlockShown) { res.unlockShown = true; setTimeout(() => unlockModal(Gm.subj, res.unlock), 900); }
     return box;
   }

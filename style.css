@@ -410,6 +410,7 @@ svg.fig.hundred { max-width: 100%; max-height: none; width: 100%; }
 .fbody .quests { margin: 4px 0 0; }
 .fbody .fitrow { margin-top: 12px; }
 .daylist .day.lost { background: transparent; }
+.daylist .day.check { background: transparent; }
 .legend { margin: -4px 4px 6px; }
 details.more-q { margin-top: 6px; border-top: 1px solid var(--line); }
 details.more-q > summary { cursor: pointer; padding: 12px 2px 6px; color: var(--pri); font-weight: 600; }

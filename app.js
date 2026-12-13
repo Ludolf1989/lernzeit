@@ -1,6 +1,6 @@
 /* Lernzeit – practice what school asks for. Personal use, no tracking, data stays on the device. */
 'use strict';
-const VERSION = '2.3.0';
+const VERSION = '2.4.0';
 
 /* ------------------------------------------------------------------ helpers */
 const $ = (s, r = document) => r.querySelector(s);
@@ -51,7 +51,7 @@ function loadProfile(pid) {
   G.migrateDays();
   G.settle(); // 2.3: fights whose questions were all done elsewhere count as won (also for progress from before 2.3)
   // a fight cut off by closing the app (or the phone ending it in the background) counts as not won: the win row breaks
-  if (prog.openFight) { G.gs().winRow = 0; delete prog.openFight; }
+  if (prog.openFight) { if (prog.openFight.kind !== 'check') G.gs().winRow = 0; delete prog.openFight; } // 2.4: a Test-Check is no fight for the win row
   saveProg();
 }
 const saveProg = () => store.set('lz.prog.' + cur.pid, cur.prog);
@@ -116,6 +116,8 @@ const NOTE_TEXT = {
   article: 'Artikel mitlernen!',
   strict_case: 'Groß- und Kleinschreibung zählt hier: Satzanfang groß, höfliches „Sie“ groß.',
   strict_umlaut: 'Umlaute (ä, ö, ü) und ß zählen hier.',
+  // 2.4.0: the same slip in an English answer ("the Picture" for "the picture")
+  strict_case_en: 'Groß- und Kleinschreibung zählt hier: Englische Nomen schreibt man klein. Groß nur Satzanfang, I, Namen, Länder, Sprachen, Nationalitäten, Wochentage und Monate.',
 };
 
 /* ------------------------------------------------------------------ meanings (vocab) */
@@ -318,6 +320,8 @@ function applyResult(entry, result, answerText, fehler, noStep, slow, calm) {
   // a right answer there keeps the question as it was (open stays open, done stays done); a wrong one opens it
   rec.ok = result === 'right' && (calm ? wasDone : !slow);
   if (calm && result === 'right' && !wasDone) rec.nt = 1; else delete rec.nt; // nt: right, but without the clock
+  // 2.4: how often too slow (the Test-Check asks these first); in a timed fight its clock counts it when time runs out
+  if (result === 'right' && slow && !(S && S.game && S.game.timed)) rec.sl = (rec.sl || 0) + 1;
   if (result === 'right') { rec.right++; rec.st = st + 1; if (!noStep) { rec.box = Math.min(rec.box + 1, 6); rec.due = nextDue(rec.box, entry.pack); } }
   else {
     rec.st = 0; rec.fe = (fehler && fehler.length ? fehler : entry.item.fehler) || [];
@@ -327,15 +331,22 @@ function applyResult(entry, result, answerText, fehler, noStep, slow, calm) {
   }
   entry.rec = rec;
 }
-/** an item stays a "mistake" until it was answered right twice in a row */
-function inMistake(x) { return !!(x.rec && (x.rec.wrong > 0 || x.rec.partial > 0) && streakOf(x.rec) < 2); }
+/** 2.4, the parent's rule: a mistake is beaten by one answer right in time (Q.doneRec). A question missed twice or more
+    (wrong or half right) needs two right answers in a row, the last one in time. */
+const missesOf = rec => (rec.wrong || 0) + (rec.partial || 0);
+function inMistake(x) {
+  const r = x.rec; if (!r || !missesOf(r)) return false;
+  if (!Q.doneRec(r)) return true;
+  return missesOf(r) >= 2 && streakOf(r) < 2;
+}
 /** Test-Fit (2.3): the question's last answer was right in time (Q.doneRec), the same rule that keeps it from coming back */
 function isFit(x) { return Q.doneRec(x.rec); }
 function fitPct(list) { return list.length ? Math.round(100 * list.filter(isFit).length / list.length) : 0; }
 const subjectOf = pack => pack.subject || 'Sonstiges';
 function subjects() { return [...new Set(Object.values(cur.packs).map(subjectOf).concat((cur.prog.dayArchive || []).map(a => a.s)))].sort(); }
 function packsOf(subj) { return Object.values(cur.packs).filter(p => subjectOf(p) === subj); }
-function fehlerartObj(id) { for (const p of Object.values(cur.packs)) { const f = (p.fehlerarten || []).find(f => f.id === id); if (f) return f; } return { id, title: id }; }
+/** a mistake type: the item's own pack first (two packs may share an id with their own rule), then any pack's */
+function fehlerartObj(id, pk) { const own = pk && (pk.fehlerarten || []).find(f => f.id === id); if (own) return own; for (const p of Object.values(cur.packs)) { const f = (p.fehlerarten || []).find(f => f.id === id); if (f) return f; } return { id, title: id }; }
 /** drill items (pack with coins: "fight", e.g. times tables) stay out of the mistakes system: their daily fights are the repeat
     (the parent report still lists them) */
 const drill = x => Q.perfectPack(x.pack);
@@ -370,6 +381,14 @@ function weakest(pack, ids, n, skip) {
 /** a fight's questions and look. fight | rematch | boss: arg "packId#questId#fightId"; mistakes: the subject;
     fehlerart: "subject|type" (one fight of at most 12) */
 function fightPlan(mode, arg) {
+  if (mode === 'check') { // 2.4 Test-Check, arg = the pack id
+    const pk = cur.packs[arg], c = pk && checkOf(pk);
+    if (!c || c.done) return null;
+    const scenes = G.sceneIds('');
+    return { queue: shuffleLight(checkPick(c.pool)).map(x => ({ key: x.key })),
+      spec: { kind: 'check', timed: true, pid: pk.id, qid: null, fid: 'check', subj: subjectOf(pk), title: 'Test-Check: ' + c.ex.title,
+        foe: Q.foeOf('check|' + pk.id + '|' + dayStr()), scene: scenes.length ? scenes[Q.hash(pk.id + dayStr()) % scenes.length] : null, idx: 0, total: 1 } };
+  }
   if (mode === 'fight' || mode === 'rematch' || mode === 'boss') {
     const [pid, qid, fid] = String(arg).split('#'), fd = Q.find(pid, qid, fid);
     if (!fd) return null;
@@ -430,7 +449,7 @@ function shuffleLight(list) { // keep priority roughly, avoid same type twice in
 }
 function startSession(mode, arg) {
   const plan = fightPlan(mode, arg);
-  if (!plan || !plan.queue.length) { toast({ mistakes: 'Keine offenen Fehler – super!', fehlerart: 'Dazu gibt es gerade nichts zu üben.', boss: 'Der Endgegner wartet, bis alle Kämpfe gewonnen sind.' }[mode] || 'Hier gibt es gerade nichts zu kämpfen.'); return; }
+  if (!plan || !plan.queue.length) { toast({ check: 'Der Test-Check ist heute schon geschafft.', mistakes: 'Keine offenen Fehler – super!', fehlerart: 'Dazu gibt es gerade nichts zu üben.', boss: 'Der Endgegner wartet, bis alle Kämpfe gewonnen sind.' }[mode] || 'Hier gibt es gerade nichts zu kämpfen.'); return; }
   G.leave();
   S = { mode, arg, queue: plan.queue, i: 0, start: Date.now(), right: 0, wrong: 0, partial: 0, wrongKeys: [], slowKeys: [], calmKeys: [], secs: 0 };
   G.setup(S, plan.spec);
@@ -445,7 +464,7 @@ function bookSession(full) {
   if (!S || S.booked) return;
   S.booked = true;
   const Gm = S.game, res = Gm ? G.book(S) : null;
-  cur.prog.sessions.push({ at: S.start, end: Date.now(), mode: S.mode, arg: S.arg != null ? String(S.arg).slice(0, 80) : undefined, full, n: S.right + S.wrong + S.partial, right: S.right, wrong: S.wrong, partial: S.partial, secs: Math.round(S.secs),
+  cur.prog.sessions.push({ at: S.start, end: Date.now(), mode: S.mode, arg: S.arg != null ? String(S.arg).slice(0, 80) : undefined, full, n: S.right + S.wrong + S.partial, right: S.right, wrong: S.wrong, partial: S.partial, slow: (S.slowKeys || []).filter(k => !S.wrongKeys.includes(k)).length, size: Gm && Gm.kind === 'check' ? Gm.n : undefined, secs: Math.round(S.secs),
     fight: Gm ? { kind: Gm.kind, won: !!Gm.won, stars: res ? res.stars : 0, coins: Gm.coins, ko: Gm.kosHere + (Gm.ko ? 1 : 0) } : undefined });
   cur.prog.sessions = cur.prog.sessions.slice(-300);
   saveProg();
@@ -534,19 +553,18 @@ function showSheet(tid, pk) {
   if (!(t && t.sheet) && !vocab.length) add(body, el('p', { class: 'muted' }, 'Kein Merkblatt für dieses Thema.'));
   modal(body);
 }
-/** a question's state now (2.3): new, wrong, too slow, right once after a mistake, or done. en: the parent page */
 /** a question's state in one word: neu | falsch | halb | langsam (right, not in time: comes back) | nt (right after a
-    K.O. without the clock: comes back) | einmal (done, but
-    still in "Meine Fehler besiegen" until right twice in a row) | fixed | ok. One rule for pills and the report. */
+    K.O. without the clock: comes back) | einmal (missed twice
+    or more: right once, needs a second right answer in a row for "Meine Fehler besiegen") | fixed | ok. One rule for pills and the report. */
 function statusOf(rec) {
   if (!rec || !rec.seen) return 'neu';
   if (rec.last !== 'right') return rec.last === 'partial' ? 'halb' : 'falsch';
   if (!Q.doneRec(rec)) return rec.nt ? 'nt' : 'langsam';
-  if (!rec.wrong && !rec.partial) return 'ok';
-  return streakOf(rec) >= 2 ? 'fixed' : 'einmal';
+  if (!missesOf(rec)) return 'ok';
+  return inMistake({ rec }) ? 'einmal' : 'fixed';
 }
-const STATUS_DE = { neu: 'neu', falsch: 'üben', halb: 'üben', langsam: 'zu langsam', nt: 'ohne Zeit', fixed: 'sitzt ✓', einmal: '1× richtig', ok: 'sitzt ✓' };
-const STATUS_EN = { neu: 'new', falsch: 'wrong', halb: 'half right', langsam: 'too slow', nt: 'untimed', fixed: 'fixed ✓', einmal: 'right 1×', ok: 'done ✓' };
+const STATUS_DE = { neu: 'neu', falsch: 'üben', halb: 'üben', langsam: 'zu langsam', nt: 'ohne Zeit', fixed: 'sitzt ✓', einmal: 'noch 1×', ok: 'sitzt ✓' };
+const STATUS_EN = { neu: 'new', falsch: 'wrong', halb: 'half right', langsam: 'too slow', nt: 'untimed', fixed: 'fixed ✓', einmal: 'right 1×, needs 2', ok: 'done ✓' };
 const STATUS_CLS = { neu: '', falsch: ' bad', halb: ' bad', langsam: ' part', nt: ' part', fixed: ' good', einmal: ' part', ok: ' good' };
 function statusPill(rec, en) { const s = statusOf(rec); return el('span', { class: 'pill' + STATUS_CLS[s] }, (en ? STATUS_EN : STATUS_DE)[s]); }
 
@@ -624,7 +642,7 @@ function weekStats(off = 0) {
   for (const d = new Date(ws); d < we; d.setDate(d.getDate() + 1)) { const x = cur.prog.days[dayStr(d)] || 0; secs += x; if (x >= 300) days++; }
   const ss = cur.prog.sessions.filter(x => x.at >= ws.getTime() && x.at < we.getTime());
   // wins: fights won (2.0); sessions of older versions count as before (a boss beaten, a calm round played to the end)
-  return { key: dayStr(ws), ws, we, mins: Math.round(secs / 60), days, wins: ss.filter(x => x.fight ? !!x.fight.won : x.game ? !!x.game.won : 'full' in x ? !!x.full : x.n > 0).length };
+  return { key: dayStr(ws), ws, we, mins: Math.round(secs / 60), days, wins: ss.filter(x => x.mode === 'check' ? false : x.fight ? !!x.fight.won : x.game ? !!x.game.won : 'full' in x ? !!x.full : x.n > 0).length };
 }
 /** weekly goals of week `off` (0 = this week): practise on 5 days, beat last week's minutes, win 5 fights, all recaps of the week */
 function weekGoals(off = 0) {
@@ -681,6 +699,40 @@ function records() {
 const SUBJECT_ICON = { Latein: '🏛️', Deutsch: '✏️', Englisch: '💂', Mathe: '➗', Sachkunde: '🌱', Sonstiges: '📚' };
 const iconOf = subj => SUBJECT_ICON[subj] || '📘';
 function whenText(ex) { return !ex.date ? 'Datum noch offen' : ex.left === 0 ? 'heute!' : ex.left === 1 ? 'morgen' : `in ${ex.left} Tagen`; }
+/* 2.4 Test-Check, the parent's decision: from CHECK_DAYS days before a test with a date, once a day, CHECK_N questions of
+   the test that are already done (right in time): the ones once wrong, half right or too slow first, and in each group
+   questions not checked yet before those checked earlier. Each runs with the clock (no coins, items or K.O.); a wrong or
+   too slow answer opens it again. Not for times tables (Q.perfectPack) or daily recaps (no test). */
+const CHECK_DAYS = 3, CHECK_N = 10, CHECK_MIN = 5;
+function checkOf(pk) {
+  const ex = activeExam(pk);
+  if (!ex || !ex.date || ex.left == null || ex.left > CHECK_DAYS || Q.perfectPack(pk)) return null;
+  const done = (cur.prog.tcheck || {})[pk.id] === dayStr(), pool = focusEntries(pk).filter(x => Q.doneRec(x.rec));
+  if (!done && pool.length < CHECK_MIN) return null;
+  return { pk, ex, done, n: Math.min(CHECK_N, pool.length), pool };
+}
+function checkPick(pool) {
+  // weak (once wrong, half right or too slow) before the rest; in each group not checked yet (or longest ago) first
+  const weak = x => missesOf(x.rec) + (x.rec.sl || 0);
+  return pool.slice().sort((a, b) => ((weak(b) > 0) - (weak(a) > 0)) || ((a.rec.ck || 0) - (b.rec.ck || 0)) || (weak(b) - weak(a)) || ((a.rec.lastAt || 0) - (b.rec.lastAt || 0))).slice(0, CHECK_N);
+}
+/** the test card's Test-Check line: the button, done today, or when it comes */
+function checkInfo(pk, ex) {
+  if (Q.perfectPack(pk)) return null; // times tables: no Test-Check
+  const c = checkOf(pk);
+  if (c && !c.done) return el('button', { class: 'btn-pri btn-big', onclick: () => startSession('check', pk.id) }, `📝 Test-Check: ${c.n} Fragen`);
+  if (c) return el('p', { class: 'small' }, '📝 Test-Check heute gemacht ✓' + (ex.left > 0 ? (c.pool.length >= CHECK_MIN ? ' Morgen gibt es einen neuen.' : ` Morgen wieder, wenn mindestens ${CHECK_MIN} Fragen sitzen.`) : ''));
+  if (ex.date && ex.left > CHECK_DAYS) return el('p', { class: 'small muted' }, `📝 Ab ${CHECK_DAYS} Tagen vor dem Test gibt es jeden Tag einen Test-Check.`);
+  if (ex.date) return el('p', { class: 'small muted' }, `📝 Test-Check: erst wenn mindestens ${CHECK_MIN} Fragen sitzen.`);
+  return null;
+}
+function checkRow(c, withSubject) {
+  return el('button', { class: 'day check', onclick: () => startSession('check', c.pk.id) },
+    el('span', { class: 'face emo sm' }, '📝'), withSubject ? islandPic(subjectOf(c.pk), 'mini') : null,
+    el('div', { class: 'spacer' }, el('div', { class: 'small muted' }, [withSubject ? subjectOf(c.pk) : null, `${c.ex.title} ${whenText(c.ex)}`].filter(Boolean).join(' · ')),
+      el('b', null, `Test-Check: ${c.n} ${c.n === 1 ? 'Frage' : 'Fragen'}`), el('div', { class: 'small muted' }, `ca. ${Math.max(2, Math.ceil(c.n / 2))} Minuten`)),
+    el('span', { class: 'go' }, '⚔️'));
+}
 function upcomingExams(packs) { return packs.map(pk => ({ pk, ex: activeExam(pk) })).filter(o => o.ex).sort((a, b) => (a.ex.date ? examTs(a.ex.date) : 9e15) - (b.ex.date ? examTs(b.ex.date) : 9e15)); }
 function focusEntries(pk) { return allEntries().filter(x => x.pack === pk && !x.item.more && inFocus(x) && Q.visible(x.pack, x.item)); }
 /** a fighter's round face (bad guy, boss, hero, helper), the emoji without graphics */
@@ -757,6 +809,10 @@ function viewHome() {
     el('div', { class: 'stat' }, el('b', null, String(today)), el('span', { class: 'small muted' }, today === 1 ? 'Minute heute' : 'Minuten heute')),
     el('div', { class: 'stat' }, el('b', null, '🪙 ' + G.pointsOpen()), el('span', { class: 'small muted' }, 'Punkte offen'))));
   if (g.power) add(box, el('div', { class: 'card power' }, '⚡ Power-up bereit: Im nächsten Kampf hast du bei jeder Frage 25 % mehr Zeit!'));
+  // 2.4: a Test-Check ready before a test
+  const checks = Object.values(cur.packs).map(checkOf).filter(c => c && !c.done).sort((a, b) => a.ex.left - b.ex.left);
+  if (checks.length) add(box, el('h2', null, '📝 Test-Check'), el('div', { class: 'card daylist' },
+    el('p', { class: 'small muted' }, 'Kurz vor dem Test: Sitzen deine Fragen noch? Was nicht mehr sitzt, kommt wieder – nur das.'), checks.map(c => checkRow(c, true))));
   // bad guys that are back, from every island
   const back = subjects().flatMap(s => Q.rematches(s));
   if (back.length) add(box, el('h2', null, '↻ Sie sind zurück!'), el('div', { class: 'card daylist' }, el('p', { class: 'small muted' }, 'Nur die Fragen, die falsch, zu langsam oder neu sind.'), back.slice(0, 4).map(r => rematchRow(r, true)),
@@ -793,7 +849,7 @@ function islandCard(subj) {
       el('div', { class: 'row' }, el('b', { class: 'spacer' }, subj), pill),
       archN ? null : el('div', { class: 'row isl-hero' }, faceEl(hero, 'xs'), el('span', { class: 'small' }, G.nameOf(hero)), el('span', { class: 'spacer' }), el('b', { class: 'small' }, '🪙 ' + coins)),
       el('div', { class: 'small muted' }, archN ? `${archN} ${archN === 1 ? 'Tag' : 'Tage'} im Archiv`
-        : [next ? `${next.ex.title}: Test-Fit ${fitPct(focusEntries(next.pk))} %` : null, qn ? `${qc}/${qn} Quests` : null, lost ? `✗ ${lost} nicht geschafft` : null, back ? `↻ ${back} zurück` : null,
+        : [next ? `${next.ex.title}: Test-Fit ${fitPct(focusEntries(next.pk))} %` + ((c => c && !c.done ? ' · 📝 Check bereit' : '')(checkOf(next.pk))) : null, qn ? `${qc}/${qn} Quests` : null, lost ? `✗ ${lost} nicht geschafft` : null, back ? `↻ ${back} zurück` : null,
           mist ? mist + ' Fehler offen' : null].filter(Boolean).join(' · ') || 'Alles erledigt 👍')));
 }
 /** a bad guy that is back: tap = rematch with only its open questions (wrong, too slow, or new in the pack) (2.3) */
@@ -906,9 +962,10 @@ function viewSubject() {
     const mine = qs.filter(q => questInFocus(pk, q)), other = qs.filter(q => !mine.includes(q));
     const soon = ex.left != null && ex.left <= 3;
     add(box, foldCard({ key: k('pk:' + pk.id), cls: 'f-test' + (soon ? ' soon' : ''), pic: facePic(packFace(pk), '📝'), title: pk.title,
-      sub: [el('span', { class: 'pill ' + (soon ? 'bad' : 'part') }, `${ex.title} ${whenText(ex)}`), ` ${ex.date ? fmtDate(ex.date) + ' · ' : ''}Test-Fit ${fit} %`],
+      sub: [el('span', { class: 'pill ' + (soon ? 'bad' : 'part') }, `${ex.title} ${whenText(ex)}`), ` ${ex.date ? fmtDate(ex.date) + ' · ' : ''}Test-Fit ${fit} %` + ((c => c && !c.done ? ' · 📝 Check bereit' : '')(checkOf(pk)))],
       stats: numStats(packNums(pk)),
       body: () => [
+        checkInfo(pk, ex),
         el('div', { class: 'row fitrow' }, el('span', { class: 'small' }, 'Test-Fit'), el('div', { class: 'bar spacer' }, el('div', { style: `width:${fit}%` })), el('b', null, fit + '%')),
         el('p', { class: 'small' }, `${focus.filter(isFit).length} von ${focus.length} Fragen sitzen (zuletzt richtig und in der Zeit).`),
         el('div', { class: 'quests' }, mine.map(q => questRow(pk, q))),
@@ -925,11 +982,12 @@ function viewSubject() {
   const mist = allEntries().filter(x => subjectOf(x.pack) === subj && !drill(x) && inMistake(x) && Q.visible(x.pack, x.item)).length; // hidden questions are no open mistakes
   const types = fehlerStats(subj);
   add(box, foldCard({ key: k('fehler'), cls: 'f-fehler', pic: tileEl('🎯', 'bad'), title: 'Meine Fehler besiegen',
-    sub: mist ? `${mist} ${mist === 1 ? 'Frage' : 'Fragen'} zuletzt falsch` : types.length ? 'Keine offenen Fehler – Fehler-Typen trainieren' : 'Gerade keine offenen Fehler – super!',
+    sub: mist ? `${mist} ${mist === 1 ? 'Frage' : 'Fragen'} noch nicht besiegt` : types.length ? 'Keine offenen Fehler – Fehler-Typen trainieren' : 'Gerade keine offenen Fehler – super!',
     stats: mist ? [`❓ ${mist}`] : [],
     body: () => {
-      const out = [el('p', { class: 'small' }, mist === 1 ? '1 Frage hast du zuletzt falsch beantwortet. Wenn du sie zweimal hintereinander schaffst, ist sie besiegt.'
-        : mist ? `${mist} Fragen hast du zuletzt falsch beantwortet. Wenn du sie zweimal hintereinander schaffst, sind sie besiegt.`
+      const RULE = 'Einmal richtig und in der Zeit – dann ist eine Frage besiegt. Warst du bei ihr schon zweimal falsch oder nur fast richtig, musst du sie zweimal hintereinander schaffen.';
+      const out = [el('p', { class: 'small' }, mist === 1 ? '1 Frage ist noch nicht besiegt. ' + RULE
+        : mist ? `${mist} Fragen sind noch nicht besiegt. ` + RULE
         : types.length ? 'Gerade keine offenen Fehler. Trainiere trotzdem deine Fehler-Typen.' : 'Gerade keine offenen Fehler – super!')];
       if (types.length) out.push(el('div', { class: 'small muted' }, 'Deine Fehler-Typen (tippen für die Regel):'),
         el('div', { class: 'row wrap types' }, types.slice(0, 6).map(t => el('button', { class: 'btn-sm ftype', onclick: () => showFehler(subj, t) }, t.f.title || t.id, t.open ? el('span', { class: 'badge' }, t.open) : null, t.tests ? el('span', { class: 'badge test' }, t.tests + '× Test') : null))));
@@ -1079,7 +1137,7 @@ function viewPractice() {
   const q = S.queue[S.i], entry = entryByKey(q.key);
   if (!entry) { S.queue.splice(S.i, 1); return viewPractice(); }
   // leaving a fight that is decided (won, escaped, K.O.) needs no question
-  const quit = el('button', { class: 'btn-ghost', onclick: () => { if (Gm.ended || Gm.ko || confirm('Kampf beenden? Er zählt dann als nicht gewonnen.')) finishSession(); }, 'aria-label': 'Beenden' }, '✕');
+  const quit = el('button', { class: 'btn-ghost', onclick: () => { if (Gm.ended || Gm.ko || confirm(S.mode !== 'check' ? 'Kampf beenden? Er zählt dann als nicht gewonnen.' : (cur.prog.tcheck || {})[S.arg] === dayStr() ? 'Test-Check beenden? Für heute ist er dann vorbei.' : 'Test-Check beenden? Er wartet dann noch auf dich.')) finishSession(); }, 'aria-label': 'Beenden' }, '✕');
   const sound = el('button', { class: 'btn-ghost', 'aria-label': 'Ton an oder aus', onclick: e => { const m = !G.muted(); localStorage.setItem('lz.mute', m ? '1' : '0'); e.currentTarget.textContent = m ? '🔇' : '🔊'; } }, G.muted() ? '🔇' : '🔊');
   const wrap = el('div', null, el('div', { class: 'pbar game' }, quit,
     el('div', { class: 'spacer ftitle' }, el('b', null, Gm.title || ''), el('div', { class: 'small muted' }, `Frage ${Math.min(Gm.answered.size + 1, Gm.n)} von ${Gm.n}`)), sound));
@@ -1119,7 +1177,7 @@ function helperTap(ctx) {
   } else {
     if (item.explain) nodes.push(el('p', null, txt(pack, item.explain)));
     const fe = ctx.result === 'right' ? [] : (ctx.fe && ctx.fe.length ? ctx.fe : item.fehler || []);
-    for (const id of [...new Set(fe)]) { const f = fehlerartObj(id); if (f.rule) nodes.push(el('h4', null, f.title || id), md(f.rule, mathOn(pack))); }
+    for (const id of [...new Set(fe)]) { const f = fehlerartObj(id, pack); if (f.rule) nodes.push(el('h4', null, f.title || id), md(f.rule, mathOn(pack))); }
     if (!nodes.length) nodes.push(el('p', null, ctx.result === 'right' ? 'Richtig – stark gemacht!' : 'Schau dir die richtige Lösung genau an. Beim nächsten Mal klappt es!'));
   }
   if (sheetTopic) nodes.push(el('p'), el('button', { class: 'btn-sm', onclick: () => { closeModal(); showSheet(sheetTopic, pack); } }, '📖 Ganze Regel'));
@@ -1176,8 +1234,10 @@ function onDone(ctx, result, info) {
   // too slow: the coin's clock ran out on this question (no clock: the coin was won before, or no fight: in time)
   const cn = S.game && S.game.coin, slow = !!(cn && cn.key === entry.key && cn.slow), calm = !!(S.game && S.game.calm);
   applyResult(entry, result, info.answer, info.fehler, noStep, slow, calm);
+  // 2.4: checked (the next Test-Check takes other questions first); today's check is used from its first answer on
+  if (S.mode === 'check') { entry.rec.ck = Date.now(); (cur.prog.tcheck || (cur.prog.tcheck = {}))[S.arg] = dayStr(); }
   if (result === 'right') { S.right++; const sk = slow ? S.slowKeys : calm && !Q.doneRec(entry.rec) ? S.calmKeys : null; if (sk && !sk.includes(entry.key)) sk.push(entry.key); }
-  else if (result === 'partial') S.partial++; else { S.wrong++; if (!S.wrongKeys.includes(entry.key)) S.wrongKeys.push(entry.key); }
+  else { if (result === 'partial') S.partial++; else S.wrong++; if (!S.wrongKeys.includes(entry.key)) S.wrongKeys.push(entry.key); } // half right comes back too
   saveProg();
   const gr = G.onAnswer(S, ctx, result, info);
   if (gr.ended) bookSession(true); // decided: booked now, so closing the app on this screen loses nothing
@@ -1192,7 +1252,7 @@ function showFeedback(ctx, result, info, gr) {
   if (info.diff) { const [g, e] = diffNodes(info.diff[0], info.diff[1]); add(fb, el('div', { class: 'line small' }, 'Du: ', g), el('div', { class: 'line' }, 'Richtig: ', e)); }
   else if (info.correct && result !== 'right') add(fb, el('div', { class: 'line' }, 'Richtig: ', el('b', null, txt(pack, info.correct))));
   else if (info.correct && info.showCorrect) add(fb, el('div', { class: 'line' }, el('b', null, txt(pack, info.correct))));
-  for (const n of info.notes || []) add(fb, el('div', { class: 'line small' }, NOTE_TEXT[n] || n, n === 'article' && info.articles ? ' (' + info.articles.join(', ') + ')' : ''));
+  for (const n of info.notes || []) add(fb, el('div', { class: 'line small' }, (n === 'strict_case' && ctx.lang === 'en' ? NOTE_TEXT.strict_case_en : NOTE_TEXT[n]) || n, n === 'article' && info.articles ? ' (' + info.articles.join(', ') + ')' : ''));
   if (item.explain) add(fb, el('div', { class: 'line' }, txt(pack, item.explain)));
   if (item.type === 'vocab') {
     if (item.example) add(fb, el('div', { class: 'ex' }, el('span', { class: 'la' }, item.example.la), ' = ', item.example.de));
@@ -1210,7 +1270,7 @@ function showFeedback(ctx, result, info, gr) {
   add(fb, tools);
   ctx.fb.innerHTML = ''; add(ctx.fb, fb);
   if (gr && gr.heroKo) { setFooter(ctx, G.koActions(S)); setTimeout(() => fb.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 900); return; }
-  const next = gr && gr.ended ? primaryBtn(gr.won ? '🏆 Zur Beute' : 'Weiter', () => finishSession()) : primaryBtn('Weiter', () => { S.i++; render(); });
+  const next = gr && gr.ended ? primaryBtn(gr.won ? (S.mode === 'check' ? '🏆 Zum Ergebnis' : '🏆 Zur Beute') : 'Weiter', () => finishSession()) : primaryBtn('Weiter', () => { S.i++; render(); });
   setFooter(ctx, [next]);
   next.focus({ preventScroll: true });
   // in the fight the gaps flash one by one with their moves: show the solution box after that
@@ -1362,6 +1422,8 @@ RENDER.cloze = ctx => {
     {
       const inp = textInput(ctx, '…', () => advance(i));
       if (multi) inp.setAttribute('enterkeyhint', 'next');
+      // 2.3.1: a gap whose answers are plain numbers ("457, 458, ___") opens the digit pad, as a num question does
+      if (item.answers[i].every(a => /^[0-9]+$/.test(String(a).trim()))) inp.setAttribute('inputmode', 'numeric');
       // the gap starts as wide as its longest answer and grows with what the child types (2.2: "1234" showed as "123")
       sizeGap(inp, Math.max(2, ...item.answers[i].map(a => [...String(a)].length)));
       inp.setAttribute('aria-label', 'Lücke ' + (i + 1)); inputs.push(inp); add(line, el('span', { class: 'gapw' }, tail, inp, head));
@@ -1612,6 +1674,15 @@ function viewSummary() {
       el('p', null, st === 3 ? 'Tagesarbeit perfekt – alles gewusst!' : 'Tagesarbeit geschafft! Spiel einen Kampf nochmal für mehr Sterne.')));
   }
   if (S.weekDone) { const w = weekWin(S.weekDone); add(box, el('div', { class: 'card center weekwin' }, el('b', null, w.title), el('p', null, w.where))); }
+  // 2.4 Test-Check: how many of the questions asked are still done (right in time)
+  if (S.mode === 'check') {
+    const asked = [...new Set((Gm.start || S.queue).map(q => q.key))].filter(k => ((cur.prog.items[k] || {}).ck || 0) >= S.start), ok = asked.filter(k => Q.doneRec(cur.prog.items[k])).length;
+    const part = asked.length < Gm.n; // left early: the others were not asked today
+    add(box, asked.length ? el('div', { class: 'card center' }, el('b', null, `📝 Test-Check: ${ok} von ${asked.length} sitzen noch`),
+      part ? el('div', { class: 'small' }, `${asked.length} von ${Gm.n} Fragen gefragt`) : null,
+      el('p', { class: 'small muted' }, ok < asked.length ? 'Was nicht mehr saß, kommt wieder – nur diese Fragen.' : part ? 'Die gefragten sitzen. Die anderen waren heute nicht dran.' : 'Alles sitzt – super!'))
+      : el('div', { class: 'card center' }, el('b', null, '📝 Test-Check nicht gemacht'), el('p', { class: 'small muted' }, 'Er wartet noch auf dich – heute.')));
+  }
   // fights and bosses finished off at this booking: their last open questions are done now (G.settle)
   if (settled.length) add(box, el('div', { class: 'card center' }, el('b', null, 'Geschafft – alle Fragen sitzen:'),
     settled.map(x => el('div', { class: 'small' }, (x.kind === 'boss' ? '👑 ' : '⚔️ ') + G.nameOf(x.foe) + ' · ' + x.title + (x.pts ? ` · +${x.pts} 🪙` : '')))));
@@ -1620,17 +1691,20 @@ function viewSummary() {
   const leftOf = keys => (keys || []).filter(k => Gm.perfect || !Q.doneRec(cur.prog.items[k]));
   const wrongLeft = leftOf(S.wrongKeys), slowLeft = leftOf(S.slowKeys).filter(k => !S.wrongKeys.includes(k)),
     calmLeft = leftOf(S.calmKeys).filter(k => !S.wrongKeys.includes(k) && !slowLeft.includes(k));
-  if (wrongLeft.length || slowLeft.length || calmLeft.length) {
-    const c = el('div', { class: 'card' }, el('h3', null, 'Diese Fragen kommen wieder:'), el('p', { class: 'small muted' }, Gm && Gm.perfect ? 'Wenn du diesen Kampf nochmal spielst – gleich oder morgen.' : 'Nur diese – alles, was richtig und in der Zeit war, ist erledigt.'));
-    for (const k of wrongLeft.concat(slowLeft, calmLeft)) { const e = entryByKey(k); if (e) add(c, el('div', { class: 'list-item' }, el('div', { class: 'spacer pre' }, itemLabel(e.item), el('div', { class: 'small muted' }, correctLabel(e.item))), slowLeft.includes(k) ? el('span', { class: 'pill part' }, '⏳ zu langsam') : calmLeft.includes(k) ? el('span', { class: 'pill part' }, 'ohne Zeit') : null)); }
+  // 2.4: right in time now, but missed twice or more before: one more right answer in "Meine Fehler besiegen"
+  const onceLeft = Gm.perfect ? [] : [...new Set((Gm.start || S.queue).map(q => q.key))].filter(k => { const r = cur.prog.items[k]; return r && (r.lastAt || 0) >= S.start && Q.doneRec(r) && inMistake({ rec: r }); });
+  if (wrongLeft.length || slowLeft.length || calmLeft.length || onceLeft.length) {
+    const c = el('div', { class: 'card' }, el('h3', null, 'Diese Fragen kommen wieder:'), el('p', { class: 'small muted' }, Gm && Gm.perfect ? 'Wenn du diesen Kampf nochmal spielst – gleich oder morgen.'
+      : 'Nur diese – alles andere, was richtig und in der Zeit war, ist erledigt.' + (onceLeft.length ? ' „noch 1×“: Die hattest du schon zweimal falsch oder nur fast richtig – noch einmal richtig in „Meine Fehler besiegen“, dann ist sie besiegt.' : '')));
+    for (const k of wrongLeft.concat(slowLeft, calmLeft, onceLeft)) { const e = entryByKey(k); if (e) add(c, el('div', { class: 'list-item' }, el('div', { class: 'spacer pre' }, itemLabel(e.item), el('div', { class: 'small muted' }, correctLabel(e.item))), slowLeft.includes(k) ? el('span', { class: 'pill part' }, '⏳ zu langsam') : calmLeft.includes(k) ? el('span', { class: 'pill part' }, 'ohne Zeit') : onceLeft.includes(k) ? el('span', { class: 'pill part' }, 'noch 1×') : (cur.prog.items[k] || {}).last === 'partial' ? el('span', { class: 'pill part' }, '≈ halb richtig') : null)); }
     add(box, c);
   }
   const mode = S.mode, arg = S.arg;
   const toQuest = Gm.pid && Q.find(Gm.pid, Gm.qid) ? () => { S = null; go('quest', Gm.pid + '#' + Gm.qid); } : null;
   const toIsland = () => { S = null; if (packsOf(Gm.subj).length) go('subject', Gm.subj); else go('home'); };
   // not won: the same fight again; a fight asks only its questions still open (2.3), so the button says how many
-  const again = done ? null : fightPlan(mode, arg), nAgain = again ? new Set(again.queue.map(q => q.key)).size : 0;
-  const nx = done ? nextStep(Gm) : { label: nAgain ? `⚔️ Nochmal (${nAgain} ${nAgain === 1 ? 'Frage' : 'Fragen'})` : '⚔️ Nochmal kämpfen', fn: () => startSession(mode, arg) };
+  const again = done || mode === 'check' ? null : fightPlan(mode, arg), nAgain = again ? new Set(again.queue.map(q => q.key)).size : 0;
+  const nx = done || S.mode === 'check' ? nextStep(Gm) : { label: nAgain ? `⚔️ Nochmal (${nAgain} ${nAgain === 1 ? 'Frage' : 'Fragen'})` : '⚔️ Nochmal kämpfen', fn: () => startSession(mode, arg) };
   if (nx) add(box, el('button', { class: 'btn-pri btn-big', onclick: nx.fn }, nx.label), el('p'));
   add(box, el('button', { class: 'btn-big', onclick: toQuest || toIsland }, toQuest ? 'Zur Quest' : 'Zur Insel'));
   return box;
@@ -1902,13 +1976,16 @@ function buildReport() {
     lines.push(sj + ':');
     for (const t of topics) { const o = topicObj(t.tid, t.pk); lines.push(`- ${(o && o.title) || t.tid} [${t.tid}]: ${Math.round(100 * t.done / t.n)}% done (${t.done}/${t.n}; ${t.seen} practised, last answer wrong on ${t.wrong})`); }
   }
-  lines.push('', 'Most frequent mistakes (item | correct | wrong answers given | times wrong, state now: wrong / half right / too slow / untimed = comes back; right 1x = done, in the mistakes fight until right twice in a row; fixed = right twice in a row):');
+  lines.push('', 'Most frequent mistakes (item | correct | wrong answers given | times wrong, state now: wrong / half right / too slow / untimed = comes back; right 1x, needs 2 = missed twice or more, in the mistakes fight until right twice in a row; fixed = beaten):');
   for (const x of allEntries().filter(x => x.rec && x.rec.wrong).sort((a, b) => b.rec.wrong - a.rec.wrong).slice(0, 40))
     lines.push(`- [${x.item.id}] ${itemLabel(x.item)} | ${correctLabel(x.item)} | ${x.rec.wa.join(' / ') || '-'} | ${x.rec.wrong}x, now ${STATUS_EN[statusOf(x.rec)].replace(' ✓', '')}`);
   const types = fehlerStats(null);
-  if (types.length) { lines.push('', 'Mistake types (open now = items wrong and not yet right twice in a row; tests = from corrected tests):'); for (const t of types) lines.push(`- ${t.f.title || t.id} [${t.id}]: ${t.open} open, ${t.tests} in tests`); }
+  if (types.length) { lines.push('', 'Mistake types (open now = items not beaten yet: 1 right answer in time beats a mistake, 2 in a row if missed twice or more; tests = from corrected tests):'); for (const t of types) lines.push(`- ${t.f.title || t.id} [${t.id}]: ${t.open} open, ${t.tests} in tests`); }
   const gm = G.gs(), cs = gm.coinStats;
   lines.push('', `Fights: ${gm.fightWins} won, ${gm.bossWins} bosses beaten, ${gm.kos} K.O.s. Coins: ${cs.got} won, ${cs.slow} too slow, ${cs.lost} lost by a wrong answer (time factor ${cur.prog.settings.tf || 1}). Points: ${gm.points.earned} earned, ${G.pointsOpen()} not yet added.`);
+  const checks = cur.prog.sessions.filter(x => x.mode === 'check' && (x.n > 0 || x.slow > 0) && x.at > Date.now() - 14 * DAY); // left before any answer: no check
+  if (checks.length) { lines.push('Test-Checks, last 14 days (done questions of an upcoming test asked again with the clock; wrong, half right and too slow ones are open again; too slow = the time ran out, answered right afterwards or not at all):');
+    for (const x of checks) lines.push(`- ${dayStr(new Date(x.at))} ${x.arg}: ${x.n}${x.size > x.n ? ` of ${x.size}` : ''} answered, ${x.right} right, ${x.n - x.right} wrong or half right${x.slow ? `; ${x.slow} too slow` : ''}`); }
   const lost = [];
   for (const pk of Object.values(cur.packs)) for (const q of Q.questsOf(pk)) for (const f of q.fights) { const r = Q.fightRec(pk, f.id); if (r && !r.won && r.runs) lost.push(`${pk.id}#${f.id} (${f.title}, ${r.runs} tries)`); }
   if (lost.length) lines.push('Fights not won yet after trying: ' + lost.slice(0, 20).join('; '));
