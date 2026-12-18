@@ -1,6 +1,6 @@
 /* Lernzeit – practice what school asks for. Personal use, no tracking, data stays on the device. */
 'use strict';
-const VERSION = '2.6.0';
+const VERSION = '2.6.1';
 
 /* ------------------------------------------------------------------ helpers */
 const $ = (s, r = document) => r.querySelector(s);
@@ -2050,8 +2050,7 @@ function topicsBySubject() {
 /** 2.6: points of a week by source (G.addPoints' third argument), for the parent. Counting starts with 2.6 (points.srcAt) */
 function pointsWeek(off) {
   const pts = G.gs().points || {}, s = pts.src || {}, ws = weekStart(off), k = dayStr(ws), w = s[k], end = weekStart(off + 1).getTime();
-  let dev = Infinity; try { dev = +localStorage.getItem('lzsplit') || Infinity; } catch (e) { /* none */ }
-  const at = Math.min(pts.srcAt || Infinity, dev); // counting started: the update on this phone or the first point, whichever came first
+  const at = pts.srcAt || Infinity; // when counting started for this child (markSplit, gs or the first point)
   const since = at > ws.getTime() && at < end ? (d => ` (counted since ${d.getDate()}.${d.getMonth() + 1}.)`)(new Date(at)) : '';
   if (!w) return at < end ? '0 points' + since : 'not counted yet';
   const o = Object.keys(w).filter(x => !['coin', 'boss', 'badge'].includes(x)).reduce((a, x) => a + w[x], 0);
@@ -2442,6 +2441,21 @@ function downloadBackup() {
   const blob = new Blob([JSON.stringify({ app: 'lernzeit', version: VERSION, at: new Date().toISOString(), data })], { type: 'application/json' });
   const a = el('a', { href: URL.createObjectURL(blob), download: `lernzeit-backup-${dayStr()}.json` }); add(document.body, a); a.click(); a.remove();
 }
+/** 2.6: the weekly points split (parent page) counts for each child from the first start of 2.6, a restore or a new
+ *  profile on: points.srcAt is stored per child, so a backup carries it; an older backup gets the time of the restore */
+function markSplit() {
+  // 2.6.0 kept one start per phone ('lzsplit'): taken over once for the children on this phone, then removed
+  let t = Date.now(); try { const d = +localStorage.getItem('lzsplit'); if (d > 0 && d < t) t = d; } catch (e) { /* none */ }
+  for (const p of (meta && meta.profiles) || []) {
+    try {
+      const prog = store.get('lz.prog.' + p.id, null);
+      if (!prog || (prog.game && prog.game.points && prog.game.points.srcAt)) continue; // none yet: gs() sets it
+      const g = prog.game || (prog.game = {}); g.points = g.points || { log: [], paid: 0 };
+      g.points.srcAt = t; store.set('lz.prog.' + p.id, prog);
+    } catch (e) { /* storage full: counting starts with the child's first point */ }
+  }
+  try { localStorage.removeItem('lzsplit'); } catch (e) { /* none */ }
+}
 function restoreBackup() {
   const f = el('input', { type: 'file', accept: '.json,application/json' });
   f.onchange = async () => {
@@ -2459,7 +2473,7 @@ function restoreBackup() {
         for (const [k, v] of Object.entries(snap)) localStorage.setItem(k, v);
         throw new Error('not enough storage on this device (nothing was changed)');
       }
-      meta = store.get('lz.meta', { profiles: [], active: null, pin: null }); cur = null; setParentFrom(null); parentTab = null; toast('Backup restored'); go('home');
+      meta = store.get('lz.meta', { profiles: [], active: null, pin: null }); cur = null; setParentFrom(null); parentTab = null; markSplit(); toast('Backup restored'); stk('holdWelcome'); go('home');
     } catch (e) { toast('Restore failed: ' + e.message, 5000); }
   };
   f.click();
@@ -2519,8 +2533,7 @@ try {
   const was = localStorage.getItem('lzv');
   if (was !== VERSION) { versionNote = !!(was || meta.profiles.length); localStorage.setItem('lzv', VERSION); }
 } catch (e) { /* no note */ }
-// 2.6: the weekly points split counts on this phone from here (a device key like lzv: a backup neither carries nor removes it)
-try { if (!localStorage.getItem('lzsplit')) localStorage.setItem('lzsplit', String(Date.now())); } catch (e) { /* full: counts from the first point */ }
+markSplit(); // 2.6: the weekly points split counts from the update (or a new profile) on, per child
 /** the version note waits while another toast is showing (e.g. the weekly cup on the first home screen) */
 function showVersionNote(tries = 0) {
   if (!$('#toast').classList.contains('hidden') && tries < 3) { setTimeout(() => showVersionNote(tries + 1), 4200); return; }

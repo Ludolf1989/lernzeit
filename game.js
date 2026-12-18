@@ -141,6 +141,7 @@ const G = (() => {
     const g = cur.prog.game || (cur.prog.game = {});
     g.points = g.points || { log: [], paid: 0 };
     if (g.points.earned == null) g.points.earned = g.points.log.reduce((a, l) => a + l.pts, 0);
+    if (!g.points.srcAt) g.points.srcAt = Date.now(); // 2.6: the weekly split counts from here (a new profile; saved with its progress)
     g.weeks = g.weeks || {};
     g.coins = g.coins || {};            // coins per island (subject): the hero ladder
     g.coinStats = Object.assign({ got: 0, slow: 0, lost: 0 }, g.coinStats || {});
