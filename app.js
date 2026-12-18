@@ -1,6 +1,6 @@
 /* Lernzeit – practice what school asks for. Personal use, no tracking, data stays on the device. */
 'use strict';
-const VERSION = '2.5.0';
+const VERSION = '2.6.0';
 
 /* ------------------------------------------------------------------ helpers */
 const $ = (s, r = document) => r.querySelector(s);
@@ -75,6 +75,7 @@ function loadProfile(pid) {
   G.settle(); // 2.3: fights whose questions were all done elsewhere count as won (also for progress from before 2.3)
   // a fight cut off by closing the app (or the phone ending it in the background) counts as not won: the win row breaks
   if (prog.openFight) { if (prog.openFight.kind !== 'check') G.gs().winRow = 0; delete prog.openFight; } // 2.4: a Test-Check is no fight for the win row
+  stk('onLoad'); // 2.6 stickers: the first scan once, then what was reached meanwhile (e.g. a fight settled above)
   saveProg();
 }
 /** why a stored pack cannot be used at all (null = fine). Only the shape every screen relies on: the full check runs on import. */
@@ -311,6 +312,7 @@ function strictChecks(p, errs) {
   const plainObj = x => x != null && typeof x === 'object' && !Array.isArray(x);
   const chap = x => typeof x === 'number' || isStr(x);
   for (const f of ['title', 'subject', 'source', 'version']) if (p[f] != null && !isStr(p[f])) errs.push(`"${f}" muss ein Text sein.`);
+  if (isStr(p.subject) && (p.subject === '__proto__' || p.subject in Object.prototype)) errs.push(`"subject" darf nicht „${p.subject}“ heißen.`); // 2.6: per-island maps
   if (BAD_ID.has(p.id)) errs.push('"id" ist nicht erlaubt.');
   if (p.lang != null && !(isStr(p.lang) && /^[a-z]{2}$/.test(p.lang))) errs.push('"lang" muss ein Sprachkürzel sein, z. B. "de".');
   if (p.spelling != null && !['lenient', 'strict'].includes(p.spelling)) errs.push('"spelling" darf nur "lenient" oder "strict" sein.');
@@ -613,6 +615,8 @@ function streak() {
   while ((cur.prog.days[dayStr(d)] || 0) >= 60) { n++; d.setDate(d.getDate() - 1); }
   return n;
 }
+/** 2.6 stickers (badges.js): every call is guarded; a sticker bug never breaks a screen or a fight */
+function stk(f, ...a) { try { return typeof B !== 'undefined' && typeof B[f] === 'function' ? B[f](...a) : null; } catch (e) { try { console.warn('stickers', e); } catch (x) { /* none */ } return null; } }
 
 /* ------------------------------------------------------------------ router */
 let view = 'home', viewArg = null, shownDay = ''; // shownDay: the day the screen was drawn for
@@ -632,7 +636,8 @@ function render() {
     const app = $('#app'); app.innerHTML = '';
     if (!meta.profiles.length) { add(app, viewWelcome()); return; }
     if (!cur || cur.pid !== meta.active) loadProfile(meta.active);
-    const views = { home: viewHome, subject: viewSubject, quest: viewQuest, practice: viewPractice, summary: viewSummary, profiles: viewProfiles, parent: viewParent, import: viewImport, me: viewMe };
+    const views = { home: viewHome, subject: viewSubject, quest: viewQuest, practice: viewPractice, summary: viewSummary, profiles: viewProfiles, parent: viewParent, import: viewImport, me: viewMe,
+      album: () => stk('viewAlbum', viewArg) || viewHome() }; // 2.6 stickers: the album (badges.js); switched off: home
     if (sandbox && !busyView()) add(app, devBar());
     add(app, (views[view] || viewHome)());
     // a fight page has a sticky stage: focused fields and feedback must scroll in below it (html scroll-padding-top)
@@ -682,13 +687,16 @@ let lastErrToast = 0;
 function errToast(e) { if (Date.now() - lastErrToast < 5000) return; lastErrToast = Date.now(); toast('Fehler: ' + String((e && e.message) || e || '?').slice(0, 120), 5000); }
 window.addEventListener('error', e => { if (e && e.error) errToast(e.error); });
 window.addEventListener('unhandledrejection', e => { try { console.warn('unhandled', e && e.reason); } catch (x) { /* none */ } }); // e.g. sound or speech the phone refused: no message for the child
-function modal(content) {
+/** o.close: the close button's label (the English sticker sheets); o.lang: the box's language ('en': English voice) */
+function modal(content, o) {
   const m = $('#modal'); m.innerHTML = '';
-  const box = el('div', { class: 'sheetbox' }, el('div', { class: 'row' }, el('div', { class: 'spacer' }), el('button', { class: 'btn-ghost', onclick: closeModal }, 'Schließen ✕')), content);
+  modalOnClose = (o && o.onClose) || null; // 2.6: e.g. the sticker welcome is used up only when it is closed (a box replaced by another one is not closed: it waits)
+  const box = el('div', { class: 'sheetbox', lang: o && o.lang }, el('div', { class: 'row' }, el('div', { class: 'spacer' }), el('button', { class: 'btn-ghost', onclick: closeModal }, (o && o.close) || 'Schließen ✕')), content);
   add(m, box); m.classList.remove('hidden');
   m.onclick = e => { if (e.target === m) closeModal(); };
 }
-function closeModal() { $('#modal').classList.add('hidden'); $('#modal').innerHTML = ''; }
+let modalOnClose = null;
+function closeModal() { $('#modal').classList.add('hidden'); $('#modal').innerHTML = ''; const f = modalOnClose; modalOnClose = null; if (f) try { f(); } catch (e) { /* none */ } }
 
 /* ------------------------------------------------------------------ mini markdown (no HTML injection) */
 /** maths packs (2.1): fractions in texts are drawn stacked. Subject "Mathe…" or "math": true ("math": false turns it off) */
@@ -764,7 +772,7 @@ function viewWelcome() {
 }
 function viewProfiles() {
   const box = el('div', null, topBack('Wer lernt?'));
-  for (const p of meta.profiles) add(box, el('div', { class: 'card row', onclick: () => { meta.active = p.id; saveMeta(); cur = null; go('home'); } },
+  for (const p of meta.profiles) add(box, el('div', { class: 'card row', onclick: () => { meta.active = p.id; saveMeta(); cur = null; stk('holdWelcome'); go('home'); } },
     avatarEl(p), el('div', { class: 'spacer hello' }, p.name), p.id === meta.active ? el('span', { class: 'pill good' }, 'aktiv') : null));
   add(box, el('button', { class: 'btn-big', onclick: () => withPin(() => modal(el('div', null, el('h2', null, 'Neues Profil'), profileForm(p => { addProfile(p); closeModal(); go('home'); })))) }, '+ Neues Profil'));
   return box;
@@ -851,6 +859,7 @@ function checkWeek() {
     if (!w.done || g.weeks[w.now.key]) continue;
     g.weeks[w.now.key] = 1; paid.push(w.now.key);
   }
+  if (paid.length) G.emit('week-cup', { keys: paid.slice(), n: Object.keys(g.weeks).length }); // 2.6 stickers: Cup Collector
   const moved = g.weekSeen !== now; g.weekSeen = now;
   if (paid.length || moved) saveProg();
   return paid.length ? { keys: paid, now } : null;
@@ -925,13 +934,13 @@ function faceEl(id, cls) {
 const foldState = (() => { try { return JSON.parse(localStorage.getItem('lzui') || '{}') || {}; } catch (e) { return {}; } })();
 const foldKey = key => key[0] === '*' ? key : (meta.active || '') + '|' + key; // '*': the same for every profile (App tab)
 function foldSet(key, on) {
-  if (on) foldState[foldKey(key)] = 1; else delete foldState[foldKey(key)];
+  foldState[foldKey(key)] = on ? 1 : 0; // 2.6: a card closed by hand stays closed, also one that starts open (open0)
   if (sandbox) return; // a developer test run keeps its open cards in memory only
   try { localStorage.setItem('lzui', JSON.stringify(foldState)); } catch (e) { /* a full storage only forgets the open cards */ }
 }
 /** a card that folds open: the head shows a picture, the title, one line and the numbers on the right (like the
     island cards on the home screen); tap opens or closes it. The body is built when it is first opened.
-    o: { key, pic, title, sub (text or nodes), stats: [texts], cls, body: () => nodes } */
+    o: { key, pic, title, sub (text or nodes), stats: [texts], cls, body: () => nodes, open0: open the first time } */
 function foldCard(o) {
   const card = el('div', { class: 'card fold' + (o.cls ? ' ' + o.cls : '') }), body = el('div', { class: 'fbody' });
   const stats = (o.stats || []).filter(Boolean);
@@ -945,7 +954,7 @@ function foldCard(o) {
   };
   head.addEventListener('click', () => { const on = !card.classList.contains('open'); set(on); foldSet(o.key, on); });
   add(card, head, body);
-  set(!!foldState[foldKey(o.key)]);
+  set(foldKey(o.key) in foldState ? !!foldState[foldKey(o.key)] : !!o.open0);
   return card;
 }
 /** the picture of a folding card: an emoji tile, or a fighter's face with a small emoji badge */
@@ -960,11 +969,19 @@ function packNums(pk) {
     for (const q of qs) { for (const f of q.fights) { n++; if (Q.coinToday(pk, f.id)) got++; } if (q.boss.length) { n++; if (Q.coinToday(pk, 'boss:' + q.id)) got++; } }
     return { open: null, total: ids.length, coins: got, coinsAll: n, today: true };
   }
-  const all = ids.concat(qs.flatMap(q => q.boss)), got = all.filter(id => { const r = cur.prog.items[pk.id + '/' + id]; return r && r.coin; }).length;
-  return { open: Q.openOf(pk, ids).length, total: ids.length, coins: got, coinsAll: all.length };
+  // 2.6: a chest question counts under 🎁, not under 🪙 (its coin can never be won)
+  let got = 0, coinsAll = 0, chests = 0, chestsAll = 0;
+  for (const id of ids.concat(qs.flatMap(q => q.boss))) {
+    const r = cur.prog.items[pk.id + '/' + id];
+    if (Q.isChest(pk, id)) { chestsAll++; if (r && r.chest) chests++; } else { coinsAll++; if (r && r.coin) got++; }
+  }
+  return { open: Q.openOf(pk, ids).length, total: ids.length, coins: got, coinsAll, chests, chestsAll };
 }
-const sumNums = list => list.reduce((a, n) => ({ open: n.open == null ? a.open : (a.open || 0) + n.open, total: a.total + n.total, coins: a.coins + n.coins, coinsAll: a.coinsAll + n.coinsAll }), { open: null, total: 0, coins: 0, coinsAll: 0 });
-const numStats = n => [n.open != null ? `❓ ${n.open}/${n.total}` : null, n.coinsAll ? `🪙 ${n.coins}/${n.coinsAll}${n.today ? ' heute' : ''}` : null];
+const sumNums = list => list.reduce((a, n) => ({ open: n.open == null ? a.open : (a.open || 0) + n.open, total: a.total + n.total, coins: a.coins + n.coins, coinsAll: a.coinsAll + n.coinsAll,
+  chests: a.chests + (n.chests || 0), chestsAll: a.chestsAll + (n.chestsAll || 0) }), { open: null, total: 0, coins: 0, coinsAll: 0, chests: 0, chestsAll: 0 });
+const numStats = n => [n.open != null ? `❓ ${n.open}/${n.total}` : null, n.coinsAll ? `🪙 ${n.coins}/${n.coinsAll}${n.today ? ' heute' : ''}` : null, n.chestsAll ? `🎁 ${n.chests}/${n.chestsAll}` : null];
+/** 2.6: what a fight or quest still has to win: "🪙 3 · 🎁 1" ('' = nothing left) */
+const prizeText = (coins, chests) => [coins ? `🪙 ${coins}` : null, chests ? `🎁 ${chests}` : null].filter(Boolean).join(' · ');
 /** the face on a pack's card: the boss of its first quest not cleared yet (the last quest's when all are) */
 function packFace(pk) {
   const qs = Q.questsOf(pk); if (!qs.length) return null;
@@ -990,6 +1007,7 @@ function viewHome() {
     el('div', { class: 'stat' }, el('b', null, String(today)), el('span', { class: 'small muted' }, today === 1 ? 'Minute heute' : 'Minuten heute')),
     el('div', { class: 'stat' }, el('b', null, '🪙 ' + G.pointsOpen()), el('span', { class: 'small muted' }, 'Punkte offen'))));
   if (g.power) add(box, el('div', { class: 'card power' }, '⚡ Power-up bereit: Im nächsten Kampf hast du bei jeder Frage 25 % mehr Zeit!'));
+  const stkSlot = el('div'); add(box, stkSlot); // 2.6 "New stickers!": filled after checkWeek below, so a cup won now shows too
   // 2.4: a Test-Check ready before a test
   const checks = Object.values(cur.packs).map(checkOf).filter(c => c && !c.done).sort((a, b) => a.ex.left - b.ex.left);
   if (checks.length) add(box, el('h2', null, '📝 Test-Check'), el('div', { class: 'card daylist' },
@@ -1007,11 +1025,13 @@ function viewHome() {
   // the app always starts here: pay a week finished in a session that was never closed
   const paidWeek = checkWeek();
   if (paidWeek) { const w = weekWin(paidWeek); setTimeout(() => toast(w.title + (w.thisWeek ? ' – ' + w.where : ''), 4000), 300); }
+  add(stkSlot, stk('homeCard'));
   const w = weekGoals(), ok = w.goals.filter(x => x.have >= x.need).length;
   add(box, el('button', { class: 'card me-teaser', onclick: () => go('me') }, avatarEl(p),
     el('div', { class: 'spacer' }, el('b', null, 'Mein Profil'),
       el('div', { class: 'small muted' }, `Wochenziele: ${ok} von ${w.goals.length} geschafft`), el('div', { class: 'bar' }, el('div', { style: `width:${Math.round(100 * ok / w.goals.length)}%` }))),
-    el('span', { class: 'go' }, '›')));
+    stk('newestMini'), el('span', { class: 'go' }, '›')));
+  stk('welcomeMaybe');
   return box;
 }
 function islandCard(subj) {
@@ -1029,7 +1049,7 @@ function islandCard(subj) {
     islandPic(subj),
     el('div', { class: 'spacer' },
       el('div', { class: 'row' }, el('b', { class: 'spacer' }, subj), pill),
-      archN ? null : el('div', { class: 'row isl-hero' }, faceEl(hero, 'xs'), el('span', { class: 'small' }, G.nameOf(hero)), el('span', { class: 'spacer' }), el('b', { class: 'small' }, '🪙 ' + coins)),
+      archN ? null : el('div', { class: 'row isl-hero' }, faceEl(hero, 'xs'), el('span', { class: 'small' }, G.nameOf(hero)), el('span', { class: 'spacer' }), stk('chip', subj), el('b', { class: 'small' }, '🪙 ' + coins)),
       el('div', { class: 'small muted' }, archN ? `${archN} ${archN === 1 ? 'Tag' : 'Tage'} im Archiv`
         : [next ? `${next.ex.title}: Test-Fit ${fitPct(focusEntries(next.pk))} %` + ((c => c && !c.done ? ' · 📝 Check bereit' : '')(checkOf(next.pk))) : null, qn ? `${qc}/${qn} Quests` : null, lost ? `✗ ${lost} nicht geschafft` : null, back ? `↻ ${back} zurück` : null,
           mist ? mist + ' Fehler offen' : null].filter(Boolean).join(' · ') || 'Alles erledigt 👍')));
@@ -1069,12 +1089,13 @@ function dayRow(pk, withSubject) {
 function questRow(pk, q) {
   const st = Q.questState(pk, q), nF = st.fights.length;
   const coins = st.fights.reduce((a, f) => a + f.coins, 0) + (st.hasBoss ? st.bossCoins : 0);
+  const chests = st.fights.reduce((a, f) => a + (f.chests || 0), 0) + (st.hasBoss ? st.bossChests || 0 : 0);
   const pill = st.cleared ? el('span', { class: 'pill good' }, '✓ geschafft') : st.bossOpen ? el('span', { class: 'pill bad' }, '👑 Endgegner!')
     : st.won ? el('span', { class: 'pill part' }, `${st.won}/${nF}`) : el('span', { class: 'pill' }, 'neu');
   return el('button', { class: 'quest', onclick: () => go('quest', pk.id + '#' + q.id) },
     el('div', { class: 'spacer' }, el('b', null, q.title),
       el('div', { class: 'small muted' }, [`${nF} ${nF === 1 ? 'Kampf' : 'Kämpfe'}`, st.hasBoss ? '👑 Endgegner' : null,
-        st.perfect ? (coins ? `🪙 heute ${coins} zu holen` : '🪙 heute alle geholt') : coins ? `🪙 ${coins} zu holen` : '🪙 alle geholt'].filter(Boolean).join(' · '))),
+        st.perfect ? (coins ? `🪙 heute ${coins} zu holen` : '🪙 heute alle geholt') : coins || chests ? prizeText(coins, chests) + ' zu holen' : '🪙 alle geholt'].filter(Boolean).join(' · '))),
     pill, el('span', { class: 'go' }, '›'));
 }
 /** a quest belongs to the test when at least half of its questions are in the test's chapters or topics */
@@ -1099,7 +1120,9 @@ function viewSubject() {
     add(lad, el('div', { class: 'bar' }, el('div', { style: `width:${Math.round(100 * (coins - a) / (b - a))}%` })),
       el('div', { class: 'small muted' }, `Held ${rank} von ${heroes.length} · noch ${b - coins} 🪙 bis zum nächsten Helden`));
   } else if (heroes.length > 1) add(lad, el('div', { class: 'small' }, `Alle ${heroes.length} Helden freigeschaltet! 🎉`));
-  if (packs.length) add(box, lad, el('p', { class: 'small muted legend' }, '❓ offene Fragen · 🪙 Münzen geholt · Karte antippen zum Aufklappen'));
+  const hasChest = packs.some(pk => (packNums(pk).chestsAll || 0) > 0); // 2.6: no 🎁 in the legend where there are no chests (times tables)
+  if (packs.length) add(box, lad, el('p', { class: 'small muted legend' }, '❓ offene Fragen · 🪙 Münzen geholt · ' + (hasChest ? '🎁 Truhen geöffnet · ' : '') + 'Karte antippen zum Aufklappen'));
+  if (packs.length) add(box, stk('shelf', subj)); stk('welcomeMaybe'); // 2.6 stickers on this island
   if (sandbox && subj === DOOM) add(box, devPanel(subj)); // developer test run: the tools (dev.js)
   const k = id => 'isl:' + subj + ':' + id; // the cards' open state is kept per island
   // 2.3: every part of the island is a card that folds open
@@ -1213,7 +1236,7 @@ function viewQuest() {
   else if (st.bossOpen && !st.bossWon) add(box, primaryBtn('👑 Auf zum Endgegner!', () => startSession('boss', pid + '#' + qid)));
   else if (coinF) fightBtn(coinF);
   else if (bossCoin) add(box, primaryBtn('👑 Endgegner: 🪙 1 bei 100 %', () => startSession('boss', pid + '#' + qid)));
-  else add(box, el('div', { class: 'card center' }, el('b', null, st.perfect ? '🏆 Heute alles geholt!' : '🏆 Quest geschafft!'), el('p', { class: 'small muted' }, st.perfect ? (st.hasBoss ? 'Morgen bringen jeder Kampf und der Endgegner wieder 1 🪙.' : 'Morgen bringt jeder Kampf wieder 1 🪙.') : 'Du kannst jeden Kampf nochmal spielen – für mehr Sterne und die Münzen, die noch fehlen.')));
+  else add(box, el('div', { class: 'card center' }, el('b', null, st.perfect ? '🏆 Heute alles geholt!' : '🏆 Quest geschafft!'), el('p', { class: 'small muted' }, st.perfect ? (st.hasBoss ? 'Morgen bringen jeder Kampf und der Endgegner wieder 1 🪙.' : 'Morgen bringt jeder Kampf wieder 1 🪙.') : 'Du kannst jeden Kampf nochmal spielen – für mehr Sterne und die Münzen und Truhen, die noch fehlen.')));
   if (st.perfect) add(box, el('p', { class: 'small muted' }, `Hier gibt es die Münze pro Kampf: alle Fragen richtig und jede in der Zeit = 🪙 1. Jeden Tag neu.`));
   const list = el('div', { class: 'card fights' });
   st.fights.forEach((f, i) => {
@@ -1225,7 +1248,7 @@ function viewQuest() {
     add(list, el('div', { class: 'fight' + (f.won ? ' won' : '') + (f.back ? ' back' : '') },
       el('span', { class: 'num' }, String(i + 1)), faceEl(foe),
       el('div', { class: 'spacer', onclick: start }, el('b', null, f.title),
-        el('div', { class: 'small muted' }, f.won ? starsEl(f.stars) : null, f.won ? ' ' : null, [G.nameOf(foe), `${f.ids.length} ${f.ids.length === 1 ? 'Frage' : 'Fragen'}`, st.perfect ? (f.coins ? '🪙 1 bei 100 %' : '🪙 ✓ heute') : f.coins ? `🪙 ${f.coins}` : '🪙 ✓', f.back ? `↻ ${f.open} offen` : f.lost && f.open ? `✗ ${f.open} offen` : null].filter(Boolean).join(' · '))),
+        el('div', { class: 'small muted' }, f.won ? starsEl(f.stars) : null, f.won ? ' ' : null, [G.nameOf(foe), `${f.ids.length} ${f.ids.length === 1 ? 'Frage' : 'Fragen'}`, st.perfect ? (f.coins ? '🪙 1 bei 100 %' : '🪙 ✓ heute') : f.coins || f.chests ? prizeText(f.coins, f.chests) : '🪙 ✓', f.back ? `↻ ${f.open} offen` : f.lost && f.open ? `✗ ${f.open} offen` : null].filter(Boolean).join(' · '))),
       sheet ? el('button', { class: 'btn-sm', 'aria-label': 'Merkblatt', onclick: () => showSheet(tid, pack) }, '📖') : null,
       el('button', { class: 'btn-sm' + (f.won && !f.back ? '' : ' btn-pri'), 'aria-label': 'Kämpfen', onclick: start }, f.back ? '↻' : '⚔️')));
   });
@@ -1234,7 +1257,7 @@ function viewQuest() {
     add(list, el('div', { class: 'fight boss' + (st.bossOpen ? '' : ' locked') + (br.won ? ' won' : '') },
       el('span', { class: 'num' }, '👑'), faceEl(boss),
       el('div', { class: 'spacer' }, el('b', null, 'Endgegner: ' + G.nameOf(boss)),
-        el('div', { class: 'small muted' }, st.bossOpen ? ['Extra-Fragen zum Weiterdenken', br.won ? null : '👑 +10 🪙 beim ersten Sieg', st.perfect ? (st.bossCoins ? '🪙 1 bei 100 %' : '🪙 ✓ heute') : br.won ? (st.bossCoins ? `🪙 ${st.bossCoins}` : '🪙 ✓') : null].filter(Boolean).join(' · ')
+        el('div', { class: 'small muted' }, st.bossOpen ? ['Extra-Fragen zum Weiterdenken', br.won ? null : '👑 +10 🪙 beim ersten Sieg', st.perfect ? (st.bossCoins ? '🪙 1 bei 100 %' : '🪙 ✓ heute') : br.won ? (st.bossCoins || st.bossChests ? prizeText(st.bossCoins, st.bossChests) : '🪙 ✓') : null].filter(Boolean).join(' · ')
           : `🔒 Erst alle ${st.fights.length} ${st.fights.length === 1 ? 'Kampf' : 'Kämpfe'} gewinnen`, br.won ? el('div', null, starsEl(br.stars || 1)) : null)),
       el('button', { class: 'btn-sm' + (st.bossOpen && (!br.won || bossCoin) ? ' btn-pri' : ''), disabled: !st.bossOpen, 'aria-label': 'Endgegner', onclick: () => startSession('boss', pid + '#' + qid) }, st.bossOpen ? '⚔️' : '🔒')));
   }
@@ -1270,6 +1293,7 @@ function viewMe() {
     el('div', { class: 'stat' }, el('b', null, '🪙 ' + cs.got), el('span', { class: 'small muted' }, 'aus Fragen')),
     el('div', { class: 'stat' }, el('b', null, '⏳ ' + cs.slow), el('span', { class: 'small muted' }, 'zu langsam')),
     el('div', { class: 'stat' }, el('b', null, '😈 ' + cs.lost), el('span', { class: 'small muted' }, 'vom Gegner'))),
+    g.chestStats && g.chestStats.got ? el('p', { class: 'small' }, `🎁 ${g.chestStats.got} ${g.chestStats.got === 1 ? 'Truhe' : 'Truhen'} geöffnet – darin war Beute für deine Tasche.`) : null,
     el('p', { class: 'small muted' }, `Offene Punkte: ${G.pointsOpen()} – Mama oder Papa tragen sie ein.`)));
   // weekly goals (the cup comes once per week)
   const fresh = checkWeek(), w = weekGoals(), won = !!g.weeks[w.now.key], cups = Object.keys(g.weeks).length;
@@ -1284,6 +1308,7 @@ function viewMe() {
       cups ? el('b', null, ` Deine Pokale: ${cups}`) : null)));
   if (fresh) { toast(weekWin(fresh).title, 3500); G.sfx('win'); }
   add(box, wc);
+  add(box, stk('profileCard')); stk('welcomeMaybe'); // 2.6 the sticker album
   // records: only against yourself
   const r = records(), tile = (ico, n, label) => el('div', { class: 'stat' }, el('b', null, ico + ' ' + n), el('span', { class: 'small muted' }, label));
   add(box, el('h2', null, '📈 Deine Rekorde'), el('div', { class: 'stats three recs' },
@@ -1416,6 +1441,7 @@ function onDone(ctx, result, info) {
   const noStep = result === 'right' && (!!q.replay || !!(entry.rec && entry.rec.seen && entry.rec.due > Date.now()));
   // too slow: the coin's clock ran out on this question (no clock: the coin was won before, or no fight: in time)
   const cn = S.game && S.game.coin, slow = !!(cn && cn.key === entry.key && cn.slow), calm = !!(S.game && S.game.calm);
+  ctx.wasOpen = !Q.doneRec(cur.prog.items[entry.key]); // 2.6 stickers: open before this answer (G.onAnswer passes it on)
   applyResult(entry, result, info.answer, info.fehler, noStep, slow, calm);
   // 2.4: checked (the next Test-Check takes other questions first); today's check is used from its first answer on
   if (S.mode === 'check') { entry.rec.ck = Date.now(); (cur.prog.tcheck || (cur.prog.tcheck = {}))[S.arg] = dayStr(); }
@@ -1857,6 +1883,7 @@ function viewSummary() {
       el('p', null, st === 3 ? 'Tagesarbeit perfekt – alles gewusst!' : 'Tagesarbeit geschafft! Spiel einen Kampf nochmal für mehr Sterne.')));
   }
   if (S.weekDone) { const w = weekWin(S.weekDone); add(box, el('div', { class: 'card center weekwin' }, el('b', null, w.title), el('p', null, w.where))); }
+  add(box, stk('summaryCard', S)); // 2.6 the stickers of this fight
   // 2.4 Test-Check: how many of the questions asked are still done (right in time)
   if (S.mode === 'check') {
     const asked = [...new Set((Gm.start || S.queue).map(q => q.key))].filter(k => ((cur.prog.items[k] || {}).ck || 0) >= S.start), ok = asked.filter(k => Q.doneRec(cur.prog.items[k])).length;
@@ -1955,7 +1982,7 @@ function parentRestore() {
   if (pf && pf !== meta.active && meta.profiles.some(p => p.id === pf)) { meta.active = pf; saveMeta(); cur = null; }
   setParentFrom(null); parentTab = null;
 }
-function leaveParent() { parentRestore(); go('home'); }
+function leaveParent() { parentRestore(); stk('holdWelcome'); go('home'); } // 2.6: "Album opened!" waits for the child's next screen
 function viewParent() {
   if (!parentFrom) setParentFrom(meta.active); // every way in (Eltern, "Paket importieren", the import page's ← Back)
   const box = el('div', null, el('div', { class: 'topbar' }, el('button', { class: 'btn-ghost', onclick: leaveParent }, '← Zurück'), el('h1', { class: 'spacer', style: 'font-size:1.2rem' }, 'Parents')));
@@ -2019,6 +2046,16 @@ function topicsBySubject() {
     }
   }
   return [...by.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([sj, m]) => ({ sj, topics: [...m.values()].sort((a, b) => a.done / a.n - b.done / b.n) }));
+}
+/** 2.6: points of a week by source (G.addPoints' third argument), for the parent. Counting starts with 2.6 (points.srcAt) */
+function pointsWeek(off) {
+  const pts = G.gs().points || {}, s = pts.src || {}, ws = weekStart(off), k = dayStr(ws), w = s[k], end = weekStart(off + 1).getTime();
+  let dev = Infinity; try { dev = +localStorage.getItem('lzsplit') || Infinity; } catch (e) { /* none */ }
+  const at = Math.min(pts.srcAt || Infinity, dev); // counting started: the update on this phone or the first point, whichever came first
+  const since = at > ws.getTime() && at < end ? (d => ` (counted since ${d.getDate()}.${d.getMonth() + 1}.)`)(new Date(at)) : '';
+  if (!w) return at < end ? '0 points' + since : 'not counted yet';
+  const o = Object.keys(w).filter(x => !['coin', 'boss', 'badge'].includes(x)).reduce((a, x) => a + w[x], 0);
+  return [`coins ${w.coin || 0}`, `bosses ${w.boss || 0}`, `stickers ${w.badge || 0}`, o ? `other ${o}` : null].filter(Boolean).join(' · ') + since;
 }
 /** a child's tab: packs and tests, activity, topics and mistakes by subject, flags, fight settings, points, report */
 function parentKidTab(box) {
@@ -2092,7 +2129,7 @@ function parentKidTab(box) {
   const st = cur.prog.settings;
   add(box, foldCard({ key: 'par:fights', pic: tileEl('⚔️'), title: 'Fights and time', sub: `Time for the coin × ${+st.tf || 1}`,
     body: () => {
-      const out = [el('p', { class: 'small muted' }, 'Every question is one round against the bad guy. 70 % right wins the fight. Each question carries a coin until it is won once: right within the time = 1 coin = 1 Home Assistant point. A question answered right in time is done and does not come back on its own; only wrong, too slow and untimed ones (right without the clock after a K.O.) are asked again. Times-table packs are the exception: each fight is always played whole (also after a K.O.), with 1 coin per fully-right fight per day. The time depends on the kind of question; this factor makes it longer or shorter for this child.'),
+      const out = [el('p', { class: 'small muted' }, 'Every question is one round against the bad guy. 70 % right wins the fight. Each question carries a prize until it is won once. Most carry a coin: right within the time = 1 coin = 1 Home Assistant point. About 1 in 5 (fixed per question, the same in every mode) carry a chest instead: right within the time = one item for the bag (potion or meteor), no point; with all three kinds of item full it stays shut and can be opened when the fight is played again. Times tables, the Test-Check and study cards have neither. A question answered right in time is done and does not come back on its own; only wrong, too slow and untimed ones (right without the clock after a K.O.) are asked again. Times-table packs are the exception: each fight is always played whole (also after a K.O.), with 1 coin per fully-right fight per day. The time depends on the kind of question; this factor makes it longer or shorter for this child.'),
         el('p', { class: 'small' }, 'Time for the coin'),
         el('select', { onchange: e => { st.tf = +e.target.value; saveProg(); toast('Saved'); } },
           [[0.75, '× 0.75 (less time)'], [1, '× 1 (normal)'], [1.25, '× 1.25'], [1.5, '× 1.5'], [2, '× 2 (double time)']].map(([v, l]) => el('option', { value: v, selected: (+st.tf || 1) === v }, l)))];
@@ -2119,16 +2156,20 @@ function parentKidTab(box) {
     body: () => {
       const out = [el('p', null, el('b', { style: 'font-size:1.4rem' }, open + ' points'), ' not yet added'),
         open > 0 ? el('button', { class: 'btn-pri', onclick: () => { if (confirm(`Mark ${open} points as added in Home Assistant?`)) { gm.points.paid += open; saveProg(); go('parent'); } } }, `Mark ${open} as added`) : null,
-        el('p', { class: 'small muted' }, `1 coin = 1 point; a boss pays 10 once. Earned so far: ${gm.points.earned}, added: ${gm.points.paid}.`)];
+        el('p', { class: 'small muted' }, `1 coin = 1 point; a boss pays 10 once. Earned so far: ${gm.points.earned}, added: ${gm.points.paid}.`),
+        el('p', { class: 'small' }, 'This week: ' + pointsWeek(0)), el('p', { class: 'small muted' }, 'Last week: ' + pointsWeek(-1))];
       const logs = gm.points.log.slice(-8).reverse();
       if (logs.length) out.push(el('table', { class: 'mist' }, logs.map(l => { const d = new Date(l.at); return el('tr', null, el('td', null, `${d.getDate()}.${d.getMonth() + 1}. ${pad(d.getHours())}:${pad(d.getMinutes())}`), el('td', null, '+' + l.pts), el('td', null, l.why)); })));
       out.push(el('h3', null, 'Coins'), el('p', { class: 'small' }, `Won ${cs.got} · too slow ${cs.slow} · taken by the bad guy (wrong) ${cs.lost}`));
+      const chs = gm.chestStats || {}; // 2.6: 1 in 5 questions guard a chest (one item for the bag, no points) instead of the coin
+      out.push(el('p', { class: 'small' }, `Chests (1 in 5 questions, an item instead of a coin, no points): opened ${chs.got || 0} · too slow ${chs.slow || 0} · wrong ${chs.lost || 0} · left shut, bag full ${chs.full || 0}`));
       const isl = Object.entries(gm.coinIsl);
       if (isl.length) out.push(el('table', { class: 'mist' }, el('tr', null, el('td', null, el('b', null, 'Island')), el('td', null, el('b', null, 'Won')), el('td', null, el('b', null, 'Slow')), el('td', null, el('b', null, 'Wrong')), el('td', null, el('b', null, 'Hero'))),
         isl.map(([sj, c]) => el('tr', null, el('td', null, sj), el('td', null, c.got), el('td', null, c.slow), el('td', null, c.lost), el('td', null, `${Q.heroRank(gm.coins[sj] || 0)}/21`)))));
       out.push(el('p', { class: 'small muted' }, `Fights won: ${gm.fightWins} · bosses beaten: ${gm.bossWins} · K.O.s: ${gm.kos}`));
       return out;
     } }));
+  add(box, stk('parentCard', p) || (typeof B === 'undefined' ? el('p', { class: 'small', style: 'color:var(--bad)' }, 'Stickers did not load (badges.js is missing): upload index.html and badges.js again, then bump CACHE in sw.js.') : null)); // 2.6 stickers: the switch per child (badges.js)
   // report
   add(box, foldCard({ key: 'par:report', pic: tileEl('📋'), title: 'Report for Claude', sub: 'Copy it for a follow-up pack on the weak spots',
     body: () => [el('p', { class: 'small muted' }, 'Copy this and paste it into your Claude project to get a follow-up pack that drills the weak spots.'),
@@ -2142,7 +2183,9 @@ function archiveDays(maxAge) {
   for (const pk of Object.values(cur.packs)) if (isDaily(pk) && daysUntil(pk.daily.date) < -maxAge) {
     // c: questions that already paid their coin (1 coin = 1 household point): a re-imported recap does not pay them twice
     const c = pk.items.filter(it => { const r = cur.prog.items[keyOf(pk, it)]; return r && r.coin; }).map(it => it.id);
-    arch.push({ id: pk.id, s: subjectOf(pk), d: pk.daily.date, t: pk.daily.title || pk.title, st: cur.prog.dayStars[pk.id] || 0, c });
+    // 2.6 h: chests already opened (won once, like a coin): a re-imported recap does not open them again
+    const h = pk.items.filter(it => { const r = cur.prog.items[keyOf(pk, it)]; return r && !r.coin && r.chest; }).map(it => it.id);
+    arch.push(Object.assign({ id: pk.id, s: subjectOf(pk), d: pk.daily.date, t: pk.daily.title || pk.title, st: cur.prog.dayStars[pk.id] || 0, c }, h.length ? { h } : {}));
     delete cur.packs[pk.id]; if (cur.prog.dayAt) delete cur.prog.dayAt[pk.id];
     for (const k of Object.keys(cur.prog.items)) if (k.startsWith(pk.id + '/')) { cur.prog.rightArch = (cur.prog.rightArch || 0) + (cur.prog.items[k].right || 0); delete cur.prog.items[k]; }
   }
@@ -2281,6 +2324,7 @@ function bringBack(pg, pk) {
   if (ai >= 0) {
     pg.items = pg.items || {};
     for (const id of pg.dayArchive[ai].c || []) { const k = pk.id + '/' + id; pg.items[k] = pg.items[k] || newRec(); pg.items[k].coin = pg.items[k].coin || Date.now(); }
+    for (const id of pg.dayArchive[ai].h || []) { const k = pk.id + '/' + id; pg.items[k] = pg.items[k] || newRec(); pg.items[k].chest = pg.items[k].chest || Date.now(); } // 2.6
     pg.dayArchive.splice(ai, 1); ch = true;
   }
   if (pg.removed && pg.removed[pk.id]) { delete pg.removed[pk.id]; ch = true; }
@@ -2475,13 +2519,18 @@ try {
   const was = localStorage.getItem('lzv');
   if (was !== VERSION) { versionNote = !!(was || meta.profiles.length); localStorage.setItem('lzv', VERSION); }
 } catch (e) { /* no note */ }
+// 2.6: the weekly points split counts on this phone from here (a device key like lzv: a backup neither carries nor removes it)
+try { if (!localStorage.getItem('lzsplit')) localStorage.setItem('lzsplit', String(Date.now())); } catch (e) { /* full: counts from the first point */ }
 /** the version note waits while another toast is showing (e.g. the weekly cup on the first home screen) */
 function showVersionNote(tries = 0) {
   if (!$('#toast').classList.contains('hidden') && tries < 3) { setTimeout(() => showVersionNote(tries + 1), 4200); return; }
   toast('Lernzeit ist jetzt Version ' + VERSION + ' ✨', 3500);
 }
 if ('speechSynthesis' in window) speechSynthesis.getVoices();
-parentRestore(); // the app was reloaded or closed on the parent page: the child who plays here, not the tab looked at
+{ // the app was reloaded or closed on the parent page: the child who plays here, not the tab looked at; the parent may still hold the phone
+  let pf0 = null; try { pf0 = localStorage.getItem('lzpf'); } catch (e) { /* none */ }
+  parentRestore(); if (pf0) stk('holdWelcome');
+}
 if (meta.active && !meta.profiles.find(p => p.id === meta.active)) meta.active = meta.profiles[0] ? meta.profiles[0].id : null;
 history.replaceState({ v: 'home' }, '');
 // first screen once the graphics are loaded; the version note after it, so a toast of that screen comes first

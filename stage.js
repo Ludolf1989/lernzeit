@@ -149,8 +149,9 @@ const ST = (() => {
   }
 
   /* ---------------------------------------------------------------- the coin */
-  /** the coin drops between the fighters; frac() tells the share of time left (1 = full, 0 = up) */
-  function coinDrop(frac) { if (sc) sc.coin = { x: 0.5, t0: now(), frac, state: 'drop', y: 0 }; }
+  /** the coin drops between the fighters; frac() tells the share of time left (1 = full, 0 = up). kind 'chest' (2.6):
+      a chest instead of the coin, the same flight and clock ring */
+  function coinDrop(frac, kind) { if (sc) sc.coin = { x: 0.5, t0: now(), frac, state: 'drop', y: 0, chest: kind === 'chest' }; }
   function coinHide() { if (sc) sc.coin = null; }
   /** a fighter runs in and takes the coin; it flies to that side's HUD. Resolves when taken */
   async function coinTake(a, run = true) {
@@ -252,13 +253,38 @@ const ST = (() => {
     cx.restore();
     if (sx > 0.45) star(x, y, r * 0.45 * sx, '#fff1a8');
   }
+  /** 2.6: a wooden chest with gold bands, drawn in code; open = lid up, a glow inside */
+  function chestShape(x, y, r, open, t) {
+    const w = r * 2.3, top = -0.15 * r, bot = 0.95 * r;
+    cx.save(); cx.translate(x, y); if (!open) cx.rotate(Math.sin(t / 260) * 0.05);
+    cx.lineJoin = 'round'; cx.lineWidth = Math.max(1.5, r * 0.1); cx.strokeStyle = '#3d2410';
+    if (open) {
+      const gl = cx.createRadialGradient(0, top, r * 0.1, 0, top, r * 1.7);
+      gl.addColorStop(0, 'rgba(255,236,140,.95)'); gl.addColorStop(1, 'rgba(255,236,140,0)');
+      cx.fillStyle = gl; cx.beginPath(); cx.arc(0, top, r * 1.7, 0, Math.PI * 2); cx.fill();
+      cx.fillStyle = '#6b4220'; cx.beginPath(); // the lid, tipped back
+      cx.moveTo(-w / 2, top); cx.lineTo(w / 2, top); cx.lineTo(w * 0.42, top - r * 0.9); cx.lineTo(-w * 0.42, top - r * 0.9); cx.closePath(); cx.fill(); cx.stroke();
+      cx.fillStyle = '#ffe066'; cx.beginPath(); cx.ellipse(0, top + r * 0.05, w * 0.44, r * 0.2, 0, 0, Math.PI * 2); cx.fill();
+    }
+    const body = cx.createLinearGradient(0, top, 0, bot); body.addColorStop(0, '#a8692f'); body.addColorStop(1, '#6e4019');
+    cx.fillStyle = body; cx.beginPath(); cx.rect(-w / 2, top, w, bot - top); cx.fill(); cx.stroke();
+    if (!open) {
+      cx.fillStyle = '#9a5d28'; cx.beginPath(); // the lid, closed: a rounded top
+      cx.moveTo(-w / 2, top); cx.lineTo(-w / 2, top - r * 0.35); cx.bezierCurveTo(-w / 2, top - r * 0.95, w / 2, top - r * 0.95, w / 2, top - r * 0.35); cx.lineTo(w / 2, top); cx.closePath(); cx.fill(); cx.stroke();
+    }
+    cx.fillStyle = '#f7c531'; cx.strokeStyle = '#a86b00'; cx.lineWidth = Math.max(1, r * 0.06);
+    for (const bx of [-w * 0.32, w * 0.32 - r * 0.22]) { cx.beginPath(); cx.rect(bx, open ? top : top - r * 0.62, r * 0.22, bot - top + (open ? 0 : r * 0.62)); cx.fill(); cx.stroke(); }
+    if (!open) { cx.beginPath(); cx.rect(-r * 0.2, top - r * 0.2, r * 0.4, r * 0.45); cx.fill(); cx.stroke(); cx.fillStyle = '#3d2410'; cx.beginPath(); cx.arc(0, top, r * 0.07, 0, Math.PI * 2); cx.fill(); }
+    cx.restore();
+    if (open) star(x, y + top - r * 0.5, r * 0.35, '#fff1a8');
+  }
   function drawCoin(t) {
     const c = sc.coin; if (!c) return;
     const r = Math.max(9, Hh * 0.075), baseY = groundY() - Hh * 0.33;
     if (c.state === 'fly') {
       const k = Math.min(1, (t - c.t1) / 450), tx = c.to === 'hero' ? 0.08 * W : 0.92 * W, ty = 14;
       const x = c.x * W + (tx - c.x * W) * k, y = baseY + (ty - baseY) * k - Math.sin(Math.PI * k) * Hh * 0.15;
-      coinShape(x, y, r * (1 - 0.4 * k), t / 90);
+      if (c.chest) chestShape(x, y, r * (1 - 0.4 * k), c.to === 'hero', t); else coinShape(x, y, r * (1 - 0.4 * k), t / 90);
       return;
     }
     const k = Math.min(1, (t - c.t0) / 500), y = k < 1 ? baseY - (1 - k * k) * Hh * 0.5 : baseY + Math.sin(t / 300) * r * 0.25;
@@ -270,7 +296,7 @@ const ST = (() => {
       cx.strokeStyle = left > 0.5 ? '#40c057' : left > 0.25 ? '#fd7e14' : '#fa5252';
       cx.beginPath(); cx.arc(c.x * W, y, r * 1.55, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * left); cx.stroke();
     }
-    coinShape(c.x * W, y, r, t / 420);
+    if (c.chest) chestShape(c.x * W, y, r * 0.85, false, t); else coinShape(c.x * W, y, r, t / 420);
   }
   function drawFx(f, t) {
     const k = (t - f.t0) / f.dur;

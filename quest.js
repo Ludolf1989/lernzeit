@@ -154,13 +154,20 @@ const Q = (() => {
   /** a fight tried and lost (under 70 % right, K.O., given up): its next try asks only the questions still open.
       Nothing open any more: it is no lost fight (G.settle counts it as won) */
   function isLost(pack, f) { if (perfectPack(pack)) return false; const r = fightRec(pack, f.id); return !!(r && !r.won && r.runs) && openIds(pack, f).length > 0; }
-  const coinsLeft = (pack, ids) => ids.filter(id => { const r = recOf(pack, id); return !(r && r.coin); }).length;
+  /* 2.6 chests (the parent's rule 17.12): 1 in 5 questions guard a chest instead of the coin, fixed per question and the
+     same in every mode. A chest holds one item for the bag (no points); it is won once, like a coin. A question whose coin
+     was won before the chests came stays a coin question. Times tables (coins: "fight") have no chests. */
+  const chestKey = key => (typeof G !== 'undefined' && G.dev && G.dev.chest) || hash('truhe|' + key) % 5 === 0; // G.dev.chest: a developer test run
+  const isChest = (pack, id) => { if (perfectPack(pack)) return false; const r = recOf(pack, id); return !(r && r.coin) && chestKey(pack.id + '/' + id); };
+  const prizeWon = r => !!(r && (r.coin || r.chest));
+  const coinsLeft = (pack, ids) => ids.filter(id => !prizeWon(recOf(pack, id)) && !isChest(pack, id)).length;
+  const chestsLeft = (pack, ids) => perfectPack(pack) ? 0 : ids.filter(id => !prizeWon(recOf(pack, id)) && isChest(pack, id)).length;
   function questState(pack, q) {
     const pf = perfectPack(pack);
-    const fights = q.fights.map(f => { const r = fightRec(pack, f.id) || {}; return Object.assign({}, f, { won: !!r.won, stars: r.stars || 0, coins: pf ? (coinToday(pack, f.id) ? 0 : 1) : coinsLeft(pack, f.ids), back: isBack(pack, f), lost: isLost(pack, f), open: pf ? f.ids.length : openIds(pack, f).length }); });
+    const fights = q.fights.map(f => { const r = fightRec(pack, f.id) || {}; return Object.assign({}, f, { won: !!r.won, stars: r.stars || 0, coins: pf ? (coinToday(pack, f.id) ? 0 : 1) : coinsLeft(pack, f.ids), chests: chestsLeft(pack, f.ids), back: isBack(pack, f), lost: isLost(pack, f), open: pf ? f.ids.length : openIds(pack, f).length }); });
     const allWon = fights.every(f => f.won), br = bossRec(pack, q.id) || {};
     return { fights, allWon, hasBoss: q.boss.length > 0, bossOpen: allWon && q.boss.length > 0, bossWon: !!br.won, perfect: pf,
-      bossCoins: pf ? (coinToday(pack, 'boss:' + q.id) ? 0 : 1) : coinsLeft(pack, q.boss),
+      bossCoins: pf ? (coinToday(pack, 'boss:' + q.id) ? 0 : 1) : coinsLeft(pack, q.boss), bossChests: chestsLeft(pack, q.boss),
       cleared: allWon && (!q.boss.length || !!br.won), won: fights.filter(f => f.won).length };
   }
   /** the boss's questions: at most 10 extra items, unseen and due ones first, then the weakest */
@@ -242,5 +249,6 @@ const Q = (() => {
   const foeOf = seed => { const l = G.roster('bad'); return l.length ? l[hash(seed) % l.length] : null; };
 
   return { perfectPack, coinKey, coinToday, fightsOf, questsOf, questState, bossIds, rematches, lostFights, find, doneRec, openOf, openIds, isBack, isLost, coinsLeft, fightRec, bossRec, fkey, itemTime,
-    heroCost, heroRank, letterOf, sceneFor, foeFor, bossFor, foeOf, visible, hasDir, dirOn, hash, MAXF, BOSS_N };
+    heroCost, heroRank, letterOf, sceneFor, foeFor, bossFor, foeOf, visible, hasDir, dirOn, hash, MAXF, BOSS_N,
+    chestKey, isChest, prizeWon, chestsLeft };
 })();

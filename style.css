@@ -433,3 +433,21 @@ details.subj .mist { margin-bottom: 8px; }
 .devpanel { border: 2px dashed #5b1f1f; }
 .devpanel .devtools { margin: 8px 0; gap: 6px; }
 #devhud { position: fixed; left: 6px; bottom: calc(84px + env(safe-area-inset-bottom)); z-index: 15; pointer-events: none; background: rgba(43,29,47,.82); color: #fff; font: 600 11px/1.35 system-ui, sans-serif; padding: 4px 8px; border-radius: 8px; white-space: pre-line; max-width: 60vw; }
+/* 2.6 stickers (badges.js) */
+.stk { display: inline-block; flex: none; width: 72px; height: 72px; line-height: 0; }
+.stk svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.stk.xs { width: 36px; height: 36px; } .stk.sm { width: 56px; height: 56px; } .stk.lg { width: min(200px, 60vw); height: min(200px, 60vw); margin: 4px auto; display: block; }
+.stk-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; justify-items: center; margin: 8px 0; }
+@media (max-width: 379px) { .stk-grid { grid-template-columns: repeat(3, 1fr); } } /* 4 × 72 px + 3 gaps = 318 px: needs a 378 px screen (card + app padding); 360 px phones get 3 */
+.stk-cell { background: none; border: 0; padding: 0; min-height: 0; font: inherit; color: inherit; display: flex; flex-direction: column; align-items: center; gap: 4px; width: 100%; }
+.stk-cell .nm { font-size: .72rem; line-height: 1.2; text-align: center; color: var(--ink); }
+.stk-cell.locked .nm { color: var(--muted); }
+.stk-card .row .stk-cell { width: auto; }
+.pill.stk-chip { background: #f3ead6; color: #6b5520; }
+.card.stk-new { background: #fff6d6; width: 100%; text-align: left; font: inherit; color: var(--ink); }
+.stk-new .row { gap: 6px; }
+.stk-line { font-style: italic; }
+.stk-sheet .pts, .sheetbox .center > .pts { font-size: 1.1rem; font-weight: 700; color: #8a5a00; } /* points: darker than --part, readable on white */
+.stk-pop { animation: stkpop .55s cubic-bezier(.2,1.6,.4,1); }
+@keyframes stkpop { from { transform: scale(.4) rotate(-8deg); opacity: 0; } 70% { transform: scale(1.06) rotate(2deg); opacity: 1; } to { transform: none; } }
+@media (prefers-reduced-motion: reduce) { .stk-pop { animation: none; } }

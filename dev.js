@@ -7,7 +7,8 @@
    every type, short fights, bosses, a test in 2 days, a daily recap). Coins, Home Assistant points, loot, heroes,
    week goals and records of the test run are never written to the phone: ending the test run (or closing or
    reloading the app) throws them away. As a second safety net, `store` refuses to write the test profile to real
-   storage even if a late timer tries.
+   storage even if a late timer tries. Stickers (badges.js) are always on for the test profile; their points stay in
+   the sandbox.
 
    Loaded after game.js and before app.js: it uses app.js's helpers (el, add, go, store, meta, cur …) only inside
    functions, which run after app.js is loaded. */
@@ -65,7 +66,7 @@ function startTestRun() {
   if (!sandbox) { try { G.leave(); G.stopTick(); } catch (e) { /* no fight open */ } S = null; }
   closeModal();
   sandbox = new Map();
-  const g0 = G.dev; if (g0) g0.drop = null;
+  const g0 = G.dev; if (g0) { g0.drop = null; g0.chest = false; }
   // the real parent PIN stays: a test run must not open the parent page or the import without it
   let pin = null; try { pin = (JSON.parse(localStorage.getItem('lz.meta') || 'null') || {}).pin || null; } catch (e) { /* none */ }
   meta = { profiles: [{ id: DEV_PID, name: 'Testheld', emoji: '🧪', avatar: null }], active: DEV_PID, pin };
@@ -82,11 +83,12 @@ function endTestRun(then) {
   try { G.leave(); G.stopTick(); } catch (e) { /* no fight open */ }
   S = null; closeModal();
   sandbox = null; devLogOn = false; devLines.length = 0;
-  if (G.dev) G.dev.drop = null;
+  if (G.dev) { G.dev.drop = null; G.dev.chest = false; }
   meta = store.get('lz.meta', null) || { profiles: [], active: null, pin: null };
   cur = null;
   devHud();
   toast('Test run ended: nothing was saved');
+  stk('holdWelcome'); // the parent still holds the phone: the welcome waits for the child (also via Profil wechseln)
   if (then !== false) go('home');
 }
 /** the strip at the top of every screen of a test run (not in a fight or its summary: leave those with their own buttons) */
@@ -100,10 +102,16 @@ const DEV_EV = {
   'fight-start': d => d.kind === 'check' ? `📝 Test-Check starts · ${d.n} questions · with the clock, no K.O., no coins or loot`
     : `⚔️ ${d.kind} starts · ${d.n} questions · ${d.R} hits win · K.O. after ${d.n - d.R + 1} wrong`,
   coin: d => '🪙 coin: ' + d.how + (d.piece ? ' (piece)' : ''),
-  'three-right': () => '🔥 3 right in a row', loot: d => '🎁 loot: ' + ((G.LOOT[d.k] || {}).name || d.k),
+  chest: d => '🎁 chest: ' + d.how + (d.k ? ' → ' + ((G.LOOT[d.k] || {}).name || d.k) : ''),
+  'three-right': () => '🔥 3 right in a row', loot: d => '🎒 loot: ' + ((G.LOOT[d.k] || {}).name || d.k) + (d.chest ? ' (chest)' : ''),
   ko: () => '💥 hero K.O.', dizzy: () => '😵 bad guy dizzy: bonus round',
   item: d => '🎒 used ' + d.k, 'power-up': () => '⚡ power-up won (3 fights in a row)',
   'boss-won': () => '👑 boss beaten', 'fight-won': d => '🏆 won: ' + d.kind, 'hero-unlock': d => '🦸 hero ' + d.rank + ' unlocked',
+  // 2.6 stickers
+  answer: d => '✏️ ' + d.result + (d.counting ? ' · counts' : ' · does not count (done, calm or Test-Check)'),
+  'fight-end': d => `🏁 end · ${d.won ? 'won' : 'not won'} · K.O.s ${d.kosHere} · counting ${d.counting} · misses ${d.miss}${d.wasLost ? ' · was lost before' : ''}`,
+  'week-cup': d => '🏆 weekly cup (' + d.n + ' in all)',
+  sticker: d => `🏅 sticker: ${d.name}${d.subj ? ' @' + d.subj : ''}${d.retro ? ' (retro)' : d.ha ? ' +' + d.ha : ''}`,
 };
 function devLine(t) { devLines.push(t); if (devLines.length > 8) devLines.shift(); devHud(); }
 if (typeof G !== 'undefined' && G.on) G.on((ev, d) => { if (sandbox && DEV_EV[ev]) devLine(DEV_EV[ev](d || {})); });
@@ -121,14 +129,19 @@ function devHud() {
 function devPanel(subj) {
   const g = G.gs(), bag = g.bag || {};
   const redo = msg => { saveProg(); if (msg) toast(msg); go('subject', subj); };
-  const drop = !!(G.dev && G.dev.drop);
+  const drop = !!(G.dev && G.dev.drop), chest = !!(G.dev && G.dev.chest);
   const tools = el('div', { class: 'row wrap devtools' },
-    el('button', { class: 'btn-sm', onclick: () => { g.coins[subj] = (g.coins[subj] || 0) + 50; G.addPoints(50, 'Test: +50 Münzen'); redo('+50 coins on this island (the hero shows at the end of the next fight)'); } }, '+50 🪙'),
+    el('button', { class: 'btn-sm', onclick: () => { g.coins[subj] = (g.coins[subj] || 0) + 50; G.addPoints(50, 'Test: +50 Münzen', 'test'); redo('+50 coins on this island (the hero shows at the end of the next fight)'); } }, '+50 🪙'),
     el('button', { class: 'btn-sm', onclick: () => { g.bag = { heal: G.BAG_MAX, time: G.BAG_MAX, throw: G.BAG_MAX }; redo('Bag full'); } }, '🎒 Fill bag'),
     el('button', { class: 'btn-sm', onclick: () => { g.power = true; redo('Power-up ready for the next fight'); } }, '⚡ Power-up'),
-    el('button', { class: 'btn-sm', onclick: () => { if (G.dev) G.dev.drop = drop ? null : 1; redo(drop ? 'Loot: normal' : 'Loot on every right answer'); } }, drop ? '🎁 Loot: always ✓' : '🎁 Loot: always'),
+    el('button', { class: 'btn-sm', onclick: () => { if (G.dev) G.dev.drop = drop ? null : 1; redo(drop ? 'Loot: normal' : 'Loot on every right answer'); } }, drop ? '🎒 Loot: always ✓' : '🎒 Loot: always'),
+    el('button', { class: 'btn-sm', onclick: () => { if (G.dev) G.dev.chest = !chest; redo(chest ? 'Chests: 1 in 5 questions' : 'Every open question guards a chest'); } }, chest ? '🎁 Chests: all ✓' : '🎁 Chests: all'),
     el('button', { class: 'btn-sm', onclick: () => { devLogOn = !devLogOn; devHud(); go('subject', subj); } }, devLogOn ? '📜 Event log ✓' : '📜 Event log'),
     el('button', { class: 'btn-sm', onclick: () => { devWinAll(); redo('All fights won, their questions done: the bosses are open'); } }, '👑 Open the bosses'),
+    // 2.6 stickers: the album again from the start, a row one short of gold, a weekly cup
+    el('button', { class: 'btn-sm', onclick: () => { delete cur.prog.badges; stk('onLoad'); redo('Sticker album reset: "Album opened!" comes again'); } }, '🏅 Reset album'),
+    el('button', { class: 'btn-sm', onclick: () => { const b = cur.prog.badges; if (b && b.n) { b.n.row = 49; b.n.bestRow = Math.max(b.n.bestRow || 0, 49); } redo('Row 49: one more right answer to an open question makes 50 (gold modal)'); } }, '🔥 Row 49'),
+    el('button', { class: 'btn-sm', onclick: () => { const g2 = G.gs(); g2.weeks['dev-' + Date.now()] = 1; G.emit('week-cup', { keys: [], n: Object.keys(g2.weeks).length }); redo('+1 weekly cup'); } }, '🏆 +1 cup'),
     el('button', { class: 'btn-sm', onclick: () => startTestRun() }, '↺ Start again'),
     el('button', { class: 'btn-sm btn-danger', onclick: () => endTestRun() }, 'End test run'));
   const state = `Coins here ${g.coins[subj] || 0} · points open ${G.pointsOpen()} · bag 🧪${bag.heal || 0} ⏳${bag.time || 0} ☄️${bag.throw || 0} · fights won in a row ${g.winRow || 0}${g.power ? ' · ⚡ power-up ready' : ''} · K.O.s ${g.kos || 0}`;
@@ -136,10 +149,12 @@ function devPanel(subj) {
     'A fight with n questions: the hero needs R = ⌈0.7·n⌉ hits. Each hit takes 100/R % of the bad guy’s health; each wrong answer takes 100/(n−R+1) % of the hero’s. Here: 4 questions → 3 hits win, K.O. after 2 wrong; 5 questions → 4 hits, K.O. after 2 wrong.',
     'Bad guy at 0 % before the last question: dizzy, the rest is a bonus round.',
     'Coin: right within the time = +1 coin on this island = +1 Home Assistant point (1 cent). Wrong: the bad guy takes it. Too slow: it stays open for the next run.',
-    'Loot (🧪 +10 % health, ⏳ +15 s, ☄️ −10 % on a boss): every 3rd right answer in a row, else 20 % per right answer; at most 5 of each.',
+    'Chests: 1 in 5 questions (fixed per question, every mode) guard a chest instead of the coin. Right in time = one item for the bag (no points, no hero coin), won once. Wrong or too slow: the bad guy takes it, it stays for next time. Bag full of all three kinds: it stays shut.',
+    'Loot (🧪 +10 % health, ⏳ +15 s for the coin or chest, ☄️ a boss throw): from chests, and on every 3rd right answer in a row; at most 5 of each. A throw only dents the boss bar (−10 % of what it shows): the hits he needs stay the same and he never gets dizzy from it.',
     'Stars: won = 1, 85 % right = 2, 95 % right = 3. Three fights won in a row = power-up (+25 % time in the next fight).',
     'Boss: opens when every fight of the quest is won; pays 10 coins once. It asks its extra questions plus up to 2 fight questions still open: with only its 3 extra questions, 1 wrong answer is a K.O. Hero n costs 5·n·(n−1) coins on the island (hero 2 at 10, hero 3 at 30 …).',
     'The test pack has a test in 2 days: after 5 of its questions are right in time, the 📝 Test-Check shows. Answer some questions wrong to see rematches (↻) and “Meine Fehler besiegen”.',
+    'Stickers are always on in a test run. Rows count only answers to questions still open; any wrong answer breaks the row, a half-right one keeps it. Flawless, Close Call, Payback and Comeback Kid come at the end of a fight. Gold and legend stickers open a modal after the summary.',
   ];
   return el('div', { class: 'card devpanel' }, el('b', null, '🛠️ Developer tools'), el('div', { class: 'small' }, state), tools,
     el('details', { class: 'small' }, el('summary', null, 'How a fight works (the rules in the code)'), rules.map(r => el('p', { class: 'small' }, r))));
