@@ -425,3 +425,11 @@ details.subj .mist { margin-bottom: 8px; }
 .ptabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 6px; }
 .ptab { padding: 8px 14px; min-height: 42px; border-radius: 22px; background: #fff; border: 2px solid var(--line); font-weight: 600; font-size: .95rem; }
 .ptab.sel { background: var(--pri); border-color: var(--pri); color: #fff; }
+/* 2.5 developer mode (dev.js): the test island, the strip of a test run, its tools and the event box */
+.card.subject.doom { background: linear-gradient(135deg, #2b1d2f, #5b1f1f); color: #fff; }
+.card.subject.doom .muted { color: #f3d6d6; }
+.devbar { display: flex; align-items: center; gap: 8px; background: #5b1f1f; color: #fff; font-size: .85rem; font-weight: 700; padding: 6px 10px; border-radius: 10px; margin: 0 0 8px; }
+.devbar .btn-sm { background: #fff; color: #5b1f1f; }
+.devpanel { border: 2px dashed #5b1f1f; }
+.devpanel .devtools { margin: 8px 0; gap: 6px; }
+#devhud { position: fixed; left: 6px; bottom: calc(84px + env(safe-area-inset-bottom)); z-index: 15; pointer-events: none; background: rgba(43,29,47,.82); color: #fff; font: 600 11px/1.35 system-ui, sans-serif; padding: 4px 8px; border-radius: 8px; white-space: pre-line; max-width: 60vw; }

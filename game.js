@@ -26,6 +26,8 @@ const G = (() => {
   };
   /** step 3 hooks (sounds, badges): one call per game event, nothing listens yet */
   const listeners = [];
+  // developer mode (dev.js): drop = chance of loot per right answer while a test run wants it (null = the normal 20 %)
+  const dev = { drop: null };
   function emit(ev, data) { for (const f of listeners) try { f(ev, data); } catch (e) { /* a listener must not break the fight */ } }
 
   /* ---------------------------------------------------------------- graphics: three private files (heroes, enemies, world) */
@@ -227,7 +229,7 @@ const G = (() => {
     }
     cur.prog.openFight = { kind: spec.kind, pid: spec.pid || null, fid: spec.fid || null, at: Date.now() }; // cleared when booked
     saveProg();
-    emit('fight-start', { kind: spec.kind });
+    emit('fight-start', { kind: spec.kind, n: sz.n, R: sz.R, hitPct: sz.hitPct, punchPct: sz.punchPct });
   }
   /** the questions a new run after a K.O. asks (2.3, the parent's rule): only those not yet answered right in time in this
       fight (wrong, too slow, not reached). Times tables: all of them, their coin needs every question right in one run. */
@@ -371,6 +373,7 @@ const G = (() => {
         await Promise.all([ST.enter(sc.hero, 700), ST.enter(sc.foe, 900)]);
       }
       if (!stg || stg.gen !== my) return;
+      if (Gm.coin !== cn) return; // the question was drawn again meanwhile: the newer onQuestion owns the card and the clock
       ready(); // answering opens at the same moment as the coin's clock starts
       if (!Gm.open) return;
       if (study) { say('📖 Lernkarte – lies sie in Ruhe', 'info', 1600); return; }
@@ -388,6 +391,7 @@ const G = (() => {
     const Gm = Sx.game; if (!Gm.coin) return;
     Gm.coin.started = true;
     let last = Date.now();
+    stopTick(); // one clock only: a second start never leaves the first interval running (it would count twice)
     tick = setInterval(() => {
       const nowT = Date.now(), dt = Math.min(nowT - last, 500); last = nowT;
       const c = Gm.coin;
@@ -493,10 +497,10 @@ const G = (() => {
     let drop = null;
     if (result === 'right') {
       Gm.row++; Gm.bestRow = Math.max(Gm.bestRow, Gm.row); g.rightRow++; g.bestRow = Math.max(g.bestRow, g.rightRow);
-      if (!Gm.calm && !Gm.timed && (Gm.row % 3 === 0 || Math.random() < DROP_P)) {
+      if (!Gm.calm && !Gm.timed && (Gm.row % 3 === 0 || Math.random() < (dev.drop != null ? dev.drop : DROP_P))) {
         let r = Math.random() * (LOOT.heal.w + LOOT.time.w + LOOT.throw.w), k = 'heal';
         for (const kk of ['heal', 'time', 'throw']) { r -= LOOT[kk].w; if (r < 0) { k = kk; break; } }
-        if (g.bag[k] < BAG_MAX) { g.bag[k]++; drop = k; Gm.drops.push(k); }
+        if (g.bag[k] < BAG_MAX) { g.bag[k]++; drop = k; Gm.drops.push(k); emit('loot', { k }); }
       }
       if (Gm.row % 3 === 0) emit('three-right', {});
     } else { Gm.row = 0; g.rightRow = 0; }
@@ -716,7 +720,7 @@ const G = (() => {
     const s = portraitSrc(id);
     modal(el('div', { class: 'center' }, el('h2', null, '🎉 Neuer Held!'), s ? el('img', { class: 'unlock', src: s, alt: '' }) : el('div', { class: 'big-emoji' }, '🦸'),
       el('p', null, el('b', null, nameOf(id)), ` kämpft ab jetzt auf der Insel ${subj} für dich – wenn du willst.`),
-      el('button', { class: 'btn-pri btn-big', onclick: () => { gs().heroIsl[subj] = id; saveProg(); closeModal(); render(); } }, 'Jetzt kämpfen mit ' + nameOf(id)),
+      el('button', { class: 'btn-pri btn-big', onclick: () => { gs().heroIsl[subj] = id; saveProg(); closeModal(); if (view !== 'practice') render(); } }, 'Jetzt kämpfen mit ' + nameOf(id)), // never a 2nd onQuestion in a fight
       el('p'), el('button', { class: 'btn-big', onclick: closeModal }, 'Später')));
     sfx('win');
   }
@@ -743,7 +747,9 @@ const G = (() => {
     if (res.power) add(box, el('p', { class: 'small' }, '⚡ 3 Siege in Folge: Im nächsten Kampf hast du 25 % mehr Zeit!'));
     const open = pointsOpen();
     if (Gm.kind !== 'check') add(box, el('p', { class: 'small muted' }, `Insel ${Gm.subj}: ${g.coins[Gm.subj] || 0} 🪙 · offene Punkte: ${open} – Mama oder Papa tragen sie ein.`));
-    if (res.unlock && !res.unlockShown) { res.unlockShown = true; setTimeout(() => unlockModal(Gm.subj, res.unlock), 900); }
+    // the profile may change in these 900 ms (a developer test run ended): then it is not shown; nor when the child
+    // already taps the next fight (never over a VS intro or a question clock). On any other screen it still opens.
+    if (res.unlock && !res.unlockShown) { res.unlockShown = true; const c0 = cur; setTimeout(() => { if (cur === c0 && view !== 'practice') unlockModal(Gm.subj, res.unlock); }, 900); }
     return box;
   }
   /** helper character: bottom right of the answer box; tap = tip / explanation modal */
@@ -763,6 +769,6 @@ const G = (() => {
     loadAssets, installAssets, removeAssets, hasAssets: () => !!(A && Object.keys(A.m).length), assetParts: () => (A ? Object.keys(A.m) : []), assetInfo: p => A && A.m[p],
     gs, setup, restart, stage, onQuestion, onAnswer, stopTick, pauseCoin, leave, book, use, koActions, heroPicker, heroFor, unlockModal, summaryBlock,
     pointsOpen, addPoints, sfx, muted, emit, on: f => listeners.push(f), islandList, lootImg, faceSrc, portraitSrc, nameOf, emojiOf, roster, sceneIds,
-    helperIds, helperBtn, helperModal, migrateDays, settle, fighter, LOOT, BAG_MAX, PARTS,
+    helperIds, helperBtn, helperModal, migrateDays, settle, fighter, LOOT, BAG_MAX, PARTS, dev,
   };
 })();

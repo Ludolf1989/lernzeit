@@ -135,6 +135,20 @@ Each pack is checked on its own; the file is refused if any pack has an error or
 
 **The update file** (version 2.2): a bundle in which **every** pack has `for`, e.g. `{ "format": "lernpack-bundle-1", "title": "Lernzeit-Update", "version": "2026-12-06", "packs": [ … ] }`. It holds the current packs of all children, so the parent always imports the same one file on every phone. The app sends each name to the profile of that name on this phone (first name, case ignored; the parent can pick another profile or "not on this phone", and the choice is remembered). Per profile it shows what is new, updated, unchanged, archived, removed or older, imports only new and changed packs (progress is kept) and never deletes anything. Daily recaps the parent archived and packs the parent removed stay away; a tick ("bring back") imports them again. Every file whose packs all carry `for` takes this route, also a single pack: then "bring back" is ticked already. The app remembers the `version` of the update file each pack came from; a file with an older `version` does not overwrite newer packs unless the parent ticks "import anyway". A file in which only some packs have `for` is refused.
 
+## Import checks (version 2.5)
+
+A pack is refused on import (the app lists the reasons) when:
+- a text field (`prompt`, `explain`, `hint`, `context`, `title`, a topic `sheet` …) is not text, or a yes/no field (`more`, `weak`, `tiles` …) is not `true`/`false`;
+- `answers`, `meanings`, `options` or `fixed` is not a list of texts, or a sentence's `extra` is not a list of texts (`[]` is fine: no extra tiles); a `mark` is not a text or a number;
+- `equivalents` is not a list of word groups, or `exam` has an impossible date (`null` or `""` = date open; a daily recap's `exam` is ignored);
+- a `fehler`, `gap_fehler` or trap `fehler` id is not in the pack's `fehlerarten`;
+- a `vocab` item's `confuse` points to something that is not another `vocab` item;
+- the `kasus` word is not in its sentence;
+- an id is not text, longer than 100 characters, or `__proto__`, `constructor` or `prototype`;
+- the pack has more than 3,000 items or a text longer than 20,000 characters.
+
+A pack already on the phone that is so broken that no screen could use it is set aside at the start (parent page → the child's tab → "Packs and test dates" → "Set aside"). If a screen still cannot be drawn, the app shows a rescue screen instead of a white page: "Zum Start", "Neu laden", the other children's profiles ("Weiter als …"), and behind the parent PIN "Download backup", "Restore backup" and "Set aside" for each pack. A pack set aside there stays away when the same version comes again in the update file; a changed (fixed) version is ticked to come back.
+
 ## Sheet markdown
 `## Heading`, paragraphs, `**bold**`, `- ` bullet lists, `1. ` numbered lists and `| a | b |` tables. Nothing else (no HTML, no links, no images).
 

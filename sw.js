@@ -1,8 +1,8 @@
 // Lernzeit service worker: keeps the app working offline.
 // Bump CACHE when any app file changes, so phones fetch the new version.
-const CACHE = 'lernzeit-v2.4.0';
+const CACHE = 'lernzeit-v2.5.0';
 const KEEP = ['lernzeit-assets']; // game graphics imported on this device: never delete
-const FILES = ['./', 'index.html', 'app.js', 'game.js', 'stage.js', 'quest.js', 'mathe.js', 'style.css', 'manifest.webmanifest',
+const FILES = ['./', 'index.html', 'app.js', 'game.js', 'stage.js', 'quest.js', 'mathe.js', 'dev.js', 'style.css', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'];
 const EXTRA = ['icons/logo.png']; // pictures only: a missing one must not block the update
 

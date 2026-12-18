@@ -50,6 +50,6 @@ Chrome builds the icon into the installed app. A new icon reaches the phone only
 Change the files and bump `CACHE` in `sw.js` (e.g. `lernzeit-v2.0.1`) plus `VERSION` in `app.js`. Phones pick up the new version the next time the app is opened online (sometimes it takes a second start), or when the app comes back to the screen after 30 minutes or more. To get it at once: ⚙︎ Eltern → **Update now** (wait 1–2 minutes after the upload, because GitHub Pages needs that long to publish).
 
 ## Files
-`index.html`, `app.js` (learning logic and views, no dependencies), `quest.js` (islands, quests, fights, coin time), `game.js` (fight rules, coins, loot, graphics files), `stage.js` (the canvas fight stage), `mathe.js` (maths items: number check, stacked fractions, number line, figures), `style.css`, `sw.js` (offline cache), `manifest.webmanifest`, `icons/`.
+`index.html`, `app.js` (learning logic and views, no dependencies), `quest.js` (islands, quests, fights, coin time), `game.js` (fight rules, coins, loot, graphics files), `stage.js` (the canvas fight stage), `mathe.js` (maths items: number check, stacked fractions, number line, figures), `dev.js` (developer mode: a test run on a hidden island that saves nothing), `style.css`, `sw.js` (offline cache), `manifest.webmanifest`, `icons/`.
 
 Personal, non-commercial project.

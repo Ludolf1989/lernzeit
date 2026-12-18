@@ -1,6 +1,6 @@
 /* Lernzeit – practice what school asks for. Personal use, no tracking, data stays on the device. */
 'use strict';
-const VERSION = '2.4.0';
+const VERSION = '2.5.0';
 
 /* ------------------------------------------------------------------ helpers */
 const $ = (s, r = document) => r.querySelector(s);
@@ -27,10 +27,18 @@ function daysUntil(dateStr) { const t = examTs(dateStr); if (!t) return null; co
 function fmtDate(s) { if (!s) return ''; const [y, m, d] = s.split('-'); return `${d}.${m}.${y}`; }
 
 /* ------------------------------------------------------------------ storage */
+// 2.5: during a developer test run (dev.js) everything is written to the in-memory `sandbox` instead, and reading looks
+// there first: the children's data on the phone is never touched. The test profile never goes into real storage.
+// The graphics manifests (lz.assets…) belong to the device and its image cache, not to a profile: never in the sandbox.
+const inSandbox = k => !!sandbox && !String(k).startsWith('lz.assets');
 const store = {
-  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { toast('Speichern fehlgeschlagen: ' + e.message, 5000); return false; } },
-  del(k) { localStorage.removeItem(k); },
+  get(k, d) { try { const v = inSandbox(k) && sandbox.has(k) ? sandbox.get(k) : localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) {
+    if (inSandbox(k)) { sandbox.set(k, JSON.stringify(v)); return true; }
+    if (devLeak(k, v)) return true;
+    try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { toast('Speichern fehlgeschlagen: ' + e.message, 5000); return false; }
+  },
+  del(k) { if (inSandbox(k)) { sandbox.set(k, null); return; } localStorage.removeItem(k); },
 };
 let meta = store.get('lz.meta', null) || { profiles: [], active: null, pin: null };
 const saveMeta = () => store.set('lz.meta', meta);
@@ -47,15 +55,47 @@ function loadProfile(pid) {
   for (const k of ['len', 'newMax', 'play', 'zeit', 'boss', 'pts', 'ptsDay']) delete prog.settings[k]; // 1.2 settings: 2.0 decides these itself
   prog.fights = prog.fights || {}; prog.bosses = prog.bosses || {}; // won fights and bosses: "packId#fightId" / "packId#questId"
   cur = { pid, packs, prog, eq: {} };
-  for (const p of Object.values(packs)) cur.eq[p.id] = buildEq(p.equivalents);
+  // 2.5: a stored pack so broken that every screen would fail is set aside (lz.bad.<profile>, shown on the parent page),
+  // and bad word groups only lose their effect: one pack must never make the whole app unusable
+  const bad = {};
+  for (const [k, p] of Object.entries(packs)) {
+    const why = packBroken(p, k);
+    if (why) { bad[k] = { pack: p, why, at: Date.now() }; delete packs[k]; continue; }
+    try { cur.eq[p.id] = buildEq(p.equivalents); } catch (e) { cur.eq[p.id] = {}; }
+  }
+  if (Object.keys(bad).length) {
+    savePacks(); // the broken ones leave the stored list first (that frees room) …
+    // … and stay in it if they cannot be stored aside (storage full): cur.held keeps them in every later savePacks
+    // of this session, the next start tries again, nothing is lost
+    const nb = (n => n === 1 ? "1 kaputtes Paket" : n + " kaputte Pakete")(Object.keys(bad).length);
+    if (store.set('lz.bad.' + pid, Object.assign(store.get('lz.bad.' + pid, {}) || {}, bad))) setTimeout(() => toast(nb + ` beiseitegelegt – siehe Eltern-Seite.`, 5000), 800);
+    else { cur.held = Object.fromEntries(Object.entries(bad).map(([k, b]) => [k, b.pack])); savePacks(); setTimeout(() => toast(nb + ` ausgeblendet – der Speicher ist voll.`, 5000), 800); }
+  }
   G.migrateDays();
   G.settle(); // 2.3: fights whose questions were all done elsewhere count as won (also for progress from before 2.3)
   // a fight cut off by closing the app (or the phone ending it in the background) counts as not won: the win row breaks
   if (prog.openFight) { if (prog.openFight.kind !== 'check') G.gs().winRow = 0; delete prog.openFight; } // 2.4: a Test-Check is no fight for the win row
   saveProg();
 }
+/** why a stored pack cannot be used at all (null = fine). Only the shape every screen relies on: the full check runs on import. */
+function packBroken(p, key) {
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return 'not a pack';
+  if (p.id !== key) return 'id does not match';
+  if (!Array.isArray(p.items) || !p.items.length) return 'no items';
+  if (!p.items.every(it => it && typeof it === 'object' && typeof it.id === 'string' && TYPES.includes(it.type))) return 'an item without id or with an unknown type';
+  if (p.topics != null && !(Array.isArray(p.topics) && p.topics.every(t => t && typeof t.id === 'string'))) return 'broken topics';
+  if (p.fights != null && !Array.isArray(p.fights)) return 'broken fights';
+  if (p.quests != null && !Array.isArray(p.quests)) return 'broken quests';
+  return null;
+}
+/** a pack imported again (a fixed version) leaves the "set aside" list */
+function clearBad(pid, ids) {
+  const bad = store.get('lz.bad.' + pid, null); if (!bad) return;
+  let ch = false; for (const id of ids) if (bad[id]) { delete bad[id]; ch = true; }
+  if (!ch) return; if (Object.keys(bad).length) store.set('lz.bad.' + pid, bad); else store.del('lz.bad.' + pid);
+}
 const saveProg = () => store.set('lz.prog.' + cur.pid, cur.prog);
-const savePacks = () => store.set('lz.packs.' + cur.pid, cur.packs);
+const savePacks = () => store.set('lz.packs.' + cur.pid, cur.held ? Object.assign({}, cur.held, cur.packs) : cur.packs); // held: broken packs that found no room in lz.bad
 const profile = () => meta.profiles.find(p => p.id === meta.active);
 
 /* ------------------------------------------------------------------ text comparison */
@@ -254,7 +294,97 @@ function validatePack(p) {
       for (const id of q.boss || []) { const it = p.items.find(x => x.id === id); if (!it || !it.more) warns.push(`Quest ${q.id}: ${id} ist keine Extra-Aufgabe.`); }
     }
   }
-  return { errs: errs.slice(0, 15), warns: [...new Set(warns)].slice(0, 10) };
+  strictChecks(p, errs);
+  return { errs: [...new Set(errs)].slice(0, 15), warns: [...new Set(warns)].slice(0, 10) };
+}
+/* 2.5: stricter checks before a pack is stored. A pack written by hand or by a chat AI must not be able to break
+   the app: every text the app reads must be text, every id a plain name, every reference must point to something. */
+const BAD_ID = new Set(['__proto__', 'constructor', 'prototype']);
+const ITEM_TEXT = ['prompt', 'text', 'context', 'explain', 'hint', 'note', 'term', 'sentence', 'word', 'latin', 'from', 'wrong',
+  'say', 'kind', 'gram', 'hook', 'tag', 'source', 'lang', 'answer_lang', 'unit'];
+const ITEM_BOOL = ['more', 'weak', 'grid', 'keepOrder', 'tiles', 'strict', 'keys'];
+const LIMITS = { items: 3000, text: 20000 };
+function strictChecks(p, errs) {
+  const isStr = x => typeof x === 'string';
+  const strList = x => Array.isArray(x) && x.length > 0 && x.every(isStr);
+  const okId = x => isStr(x) && x.length > 0 && x.length <= 100 && !BAD_ID.has(x);
+  const plainObj = x => x != null && typeof x === 'object' && !Array.isArray(x);
+  const chap = x => typeof x === 'number' || isStr(x);
+  for (const f of ['title', 'subject', 'source', 'version']) if (p[f] != null && !isStr(p[f])) errs.push(`"${f}" muss ein Text sein.`);
+  if (BAD_ID.has(p.id)) errs.push('"id" ist nicht erlaubt.');
+  if (p.lang != null && !(isStr(p.lang) && /^[a-z]{2}$/.test(p.lang))) errs.push('"lang" muss ein Sprachkürzel sein, z. B. "de".');
+  if (p.spelling != null && !['lenient', 'strict'].includes(p.spelling)) errs.push('"spelling" darf nur "lenient" oder "strict" sein.');
+  if (p.math != null && typeof p.math !== 'boolean') errs.push('"math" muss true oder false sein.');
+  if (p.equivalents != null && !(Array.isArray(p.equivalents) && p.equivalents.every(strList)))
+    errs.push('"equivalents" muss eine Liste von Wortgruppen sein, z. B. [["Julia","Iulia"]].');
+  if (p.exam != null && !p.daily) { // a daily recap's exam is dropped by normalizePack
+    const ex = p.exam;
+    if (!plainObj(ex)) errs.push('"exam" muss { "title", "date", "chapters", "topics" } sein.');
+    else {
+      if (ex.title != null && !isStr(ex.title)) errs.push('"exam.title" muss ein Text sein.');
+      if (ex.date != null && ex.date !== '' && !realDate(ex.date)) errs.push('"exam.date" muss ein echtes Datum JJJJ-MM-TT sein (oder null).');
+      if (ex.chapters != null && !(Array.isArray(ex.chapters) && ex.chapters.every(chap))) errs.push('"exam.chapters" muss eine Liste von Kapitelnummern sein.');
+      if (ex.topics != null && !(Array.isArray(ex.topics) && ex.topics.every(isStr))) errs.push('"exam.topics" muss eine Liste von Themen-ids sein.');
+    }
+  }
+  if (p.topics != null) {
+    if (!Array.isArray(p.topics) || !p.topics.every(t => plainObj(t) && okId(t.id) && (t.title == null || isStr(t.title)) && (t.sheet == null || isStr(t.sheet))))
+      errs.push('"topics" muss eine Liste von { "id", "title", "sheet" } mit Texten sein.');
+  }
+  const fa = new Set();
+  if (Array.isArray(p.fehlerarten)) for (const f of p.fehlerarten) {
+    if (!plainObj(f) || !okId(f.id)) { errs.push('"fehlerarten": jede braucht eine gültige "id".'); continue; }
+    fa.add(f.id);
+    if ((f.title != null && !isStr(f.title)) || (f.rule != null && !isStr(f.rule)) || (f.tests != null && typeof f.tests !== 'number')
+      || (f.examples != null && !(Array.isArray(f.examples) && f.examples.every(e => isStr(e) || (plainObj(e) && isStr(e.wrong) && isStr(e.right))))))
+      errs.push(`Fehlerart ${f.id}: "title"/"rule" müssen Texte sein, "tests" eine Zahl, "examples" Texte oder { "wrong", "right" }.`);
+  }
+  for (const f of p.fights || []) if (f && !okId(f.id)) errs.push('Eine Kampf-id ist nicht erlaubt.');
+  if (p.items.length > LIMITS.items) errs.push(`Zu viele Items (${p.items.length}, höchstens ${LIMITS.items}).`);
+  const byId = new Map(p.items.filter(plainObj).map(it => [it.id, it]));
+  const fehlerOk = (it, list) => { for (const id of list || []) if (isStr(id) && !fa.has(id)) errs.push(`Item ${it.id}: Fehlerart "${id}" steht nicht in "fehlerarten".`); };
+  for (const it of p.items) {
+    if (!plainObj(it)) { errs.push('Ein Item ist kein Objekt.'); continue; }
+    if (!TYPES.includes(it.type)) continue; // already reported
+    if (!okId(it.id)) { errs.push(`Item-id "${String(it.id)}" ist nicht erlaubt (Text, höchstens 100 Zeichen).`); continue; }
+    for (const f of ITEM_TEXT) if (it[f] != null && !isStr(it[f])) errs.push(`Item ${it.id}: "${f}" muss ein Text sein.`);
+    for (const f of ITEM_BOOL) if (it[f] != null && typeof it[f] !== 'boolean') errs.push(`Item ${it.id}: "${f}" muss true oder false sein.`);
+    if (it.page != null && !chap(it.page)) errs.push(`Item ${it.id}: "page" muss eine Zahl oder ein Text sein.`);
+    if (it.mark != null && !chap(it.mark)) errs.push(`Item ${it.id}: "mark" muss ein Text oder eine Zahl sein.`); // a number-line mark may be a number
+    if (it.chapter != null && !(chap(it.chapter) || (Array.isArray(it.chapter) && it.chapter.every(chap)))) errs.push(`Item ${it.id}: "chapter" muss eine Kapitelnummer oder eine Liste davon sein.`);
+    const listOf = f => { if (it[f] != null && !strList(it[f])) errs.push(`Item ${it.id}: "${f}" muss eine Liste von Texten sein.`); };
+    switch (it.type) {
+      case 'vocab':
+        listOf('meanings');
+        if (it.example != null && !(plainObj(it.example) && Object.values(it.example).every(isStr))) errs.push(`Item ${it.id}: "example" muss { "la": "…", "de": "…" } sein.`);
+        if (it.confuse != null) {
+          if (!Array.isArray(it.confuse)) errs.push(`Item ${it.id}: "confuse" muss eine Liste von Item-ids sein.`);
+          else for (const c of it.confuse) { const o = byId.get(c); if (!o || o.type !== 'vocab' || o === it) errs.push(`Item ${it.id}: "confuse" zeigt auf "${c}", das ist kein anderes vocab-Item.`); }
+        }
+        break;
+      case 'typed': case 'sentence': case 'dictation': listOf('answers');
+        if (it.type === 'sentence' && it.extra != null && !(Array.isArray(it.extra) && it.extra.every(isStr))) errs.push(`Item ${it.id}: "extra" muss eine Liste von Texten sein.`); // [] = no extra tiles
+        break;
+      case 'choice': listOf('options'); break;
+      case 'fix': listOf('fixed'); break;
+      case 'kasus': // the same match as highlight(): without capitals, marks and punctuation
+        if (isStr(it.word) && isStr(it.sentence) && !it.sentence.split(/\s+/).some(t => fold(clean(t)) === fold(clean(it.word))))
+          errs.push(`Item ${it.id}: das Wort "${it.word}" steht nicht im Satz.`);
+        break;
+    }
+    fehlerOk(it, Array.isArray(it.fehler) ? it.fehler : []);
+    if (Array.isArray(it.gap_fehler)) for (const g of it.gap_fehler) fehlerOk(it, Array.isArray(g) ? g : []);
+    if (Array.isArray(it.traps)) for (const t of it.traps) fehlerOk(it, t && Array.isArray(t.fehler) ? t.fehler : []);
+  }
+  // no text longer than the limit (a runaway answer from a chat AI, or a pasted page)
+  const tooLong = [];
+  (function walk(x, depth) {
+    if (depth > 12 || tooLong.length) return;
+    if (isStr(x)) { if (x.length > LIMITS.text) tooLong.push(x.slice(0, 30)); }
+    else if (Array.isArray(x)) x.forEach(v => walk(v, depth + 1));
+    else if (x && typeof x === 'object') Object.values(x).forEach(v => walk(v, depth + 1));
+  })(p, 0);
+  if (tooLong.length) errs.push(`Ein Text ist länger als ${LIMITS.text} Zeichen („${tooLong[0]}…“).`);
 }
 /** a real calendar day as JJJJ-MM-TT */
 function realDate(s) {
@@ -492,17 +622,66 @@ function go(v, arg) { view = v; viewArg = arg; if (history.state?.v !== v) histo
 // screen has its own ← or ✕ button. The history entry is put back at once, so the next swipe lands here again.
 window.addEventListener('popstate', () => { history.pushState({ v: view }, ''); });
 function render() {
-  if (view === 'practice') G.stopTick(); else G.leave();
-  if (pendingReload && !busyView()) { location.reload(); return; }
-  shownDay = dayStr();
-  const app = $('#app'); app.innerHTML = '';
-  if (!meta.profiles.length) { add(app, viewWelcome()); return; }
-  if (!cur || cur.pid !== meta.active) loadProfile(meta.active);
-  const views = { home: viewHome, subject: viewSubject, quest: viewQuest, practice: viewPractice, summary: viewSummary, profiles: viewProfiles, parent: viewParent, import: viewImport, me: viewMe };
-  add(app, (views[view] || viewHome)());
-  // a fight page has a sticky stage: focused fields and feedback must scroll in below it (html scroll-padding-top)
-  document.documentElement.classList.toggle('fight', view === 'practice' && !!(S && S.game));
+  try {
+    if (view === 'practice') G.stopTick(); else G.leave();
+    if (pendingReload && !busyView()) { location.reload(); return; }
+    // a developer test run ends before the parent page, the import or the profile list (they work on the real data)
+    if (sandbox && (view === 'parent' || view === 'import' || view === 'profiles')) endTestRun(false);
+    devHud();
+    shownDay = dayStr();
+    const app = $('#app'); app.innerHTML = '';
+    if (!meta.profiles.length) { add(app, viewWelcome()); return; }
+    if (!cur || cur.pid !== meta.active) loadProfile(meta.active);
+    const views = { home: viewHome, subject: viewSubject, quest: viewQuest, practice: viewPractice, summary: viewSummary, profiles: viewProfiles, parent: viewParent, import: viewImport, me: viewMe };
+    if (sandbox && !busyView()) add(app, devBar());
+    add(app, (views[view] || viewHome)());
+    // a fight page has a sticky stage: focused fields and feedback must scroll in below it (html scroll-padding-top)
+    document.documentElement.classList.toggle('fight', view === 'practice' && !!(S && S.game));
+  } catch (e) { viewRescue(e); }
 }
+/* 2.5: a screen that cannot be drawn (a broken pack, broken saved data, a bug) must not leave a white page. The rescue
+   screen uses none of the normal screens: start again, save a backup, or set a pack aside. */
+function viewRescue(err) {
+  try { console.error(err); } catch (e) { /* no console */ }
+  try { G.leave(); } catch (e) { /* the game may be the broken part */ }
+  document.documentElement.classList.remove('fight');
+  const app = $('#app'); app.innerHTML = '';
+  const pid = meta.active, packs = store.get('lz.packs.' + pid, {}) || {};
+  const msg = String((err && err.message) || err || 'unknown error').slice(0, 200);
+  // back to the start: the child who was playing (a crash on another child's parent tab must not hand over the game)
+  const home = () => { parentRestore(); cur = null; view = 'home'; render(); };
+  const setAside = k => withPin(() => {
+    const all = store.get('lz.packs.' + pid, {}) || {}, pk = all[k];
+    if (!confirm(`Set the pack "${(pk && pk.title) || k}" aside? Progress for its items is kept; the parent page lists it under "Set aside".`)) return;
+    // the pack leaves the pack list first (that frees room); if it cannot be stored aside, it goes back: never lost
+    delete all[k]; if (!store.set('lz.packs.' + pid, all)) return;
+    if (!store.set('lz.bad.' + pid, Object.assign(store.get('lz.bad.' + pid, {}) || {}, { [k]: { pack: pk, why: 'set aside on the rescue screen: ' + msg, at: Date.now() } }))) { all[k] = pk; store.set('lz.packs.' + pid, all); return; }
+    // the same pack in the next update file stays away; a changed version is ticked to come back (updateImport)
+    const pg = store.get('lz.prog.' + pid, null); if (pg && typeof pg === 'object') { (pg.removed = pg.removed || {})[k] = Date.now(); store.set('lz.prog.' + pid, pg); }
+    home();
+  });
+  const others = (meta.profiles || []).filter(p => p && p.id !== pid);
+  add(app, el('div', { class: 'card' },
+    el('h2', null, '😵 Hoppla – das hat nicht geklappt.'),
+    el('p', null, 'Bitte zeig das einem Erwachsenen.'),
+    el('div', { class: 'row' },
+      el('button', { class: 'btn-pri', onclick: home }, 'Zum Start'),
+      el('button', { onclick: () => location.reload() }, 'Neu laden')),
+    // the other children can go on playing on their own profiles
+    others.length ? el('div', { class: 'row wrap' }, others.map(o => el('button', { onclick: () => { setParentFrom(null); parentTab = null; meta.active = o.id; saveMeta(); cur = null; view = 'home'; render(); } }, 'Weiter als ' + String(o.name || '?')))) : null,
+    el('hr'),
+    el('p', { class: 'small' }, el('b', null, 'For parents: '), 'this screen could not be drawn. Try “Zum Start” first. If it comes back, download a backup. Set a pack aside only if this started right after you imported it; otherwise restore a backup or update the app.'),
+    el('p', { class: 'small muted' }, 'Error: ' + msg),
+    el('div', { class: 'row wrap' }, el('button', { onclick: () => withPin(downloadBackup) }, 'Download backup'), el('button', { onclick: () => withPin(restoreBackup) }, 'Restore backup')),
+    Object.keys(packs).length ? el('p', { class: 'small' }, el('b', null, 'Packs on this profile:')) : null,
+    Object.entries(packs).map(([k, pk]) => el('div', { class: 'list-item' }, el('div', { class: 'spacer small' }, String((pk && pk.title) || k)),
+      el('button', { class: 'btn-sm btn-danger', onclick: () => setAside(k) }, 'Set aside')))));
+}
+// an error inside a button or timer does not blank the screen, but it must not pass silently either
+let lastErrToast = 0;
+function errToast(e) { if (Date.now() - lastErrToast < 5000) return; lastErrToast = Date.now(); toast('Fehler: ' + String((e && e.message) || e || '?').slice(0, 120), 5000); }
+window.addEventListener('error', e => { if (e && e.error) errToast(e.error); });
+window.addEventListener('unhandledrejection', e => { try { console.warn('unhandled', e && e.reason); } catch (x) { /* none */ } }); // e.g. sound or speech the phone refused: no message for the child
 function modal(content) {
   const m = $('#modal'); m.innerHTML = '';
   const box = el('div', { class: 'sheetbox' }, el('div', { class: 'row' }, el('div', { class: 'spacer' }), el('button', { class: 'btn-ghost', onclick: closeModal }, 'Schließen ✕')), content);
@@ -614,7 +793,7 @@ const ISLAND_PREF = {
   'Natur und Technik': ['teich', 'see'], NuT: ['teich', 'see'], Geschichte: ['sand', 'ruinen'], Erdkunde: ['vulkan', 'feuerberg'],
   Geographie: ['vulkan', 'feuerberg'], Physik: ['lava', 'krater'], Chemie: ['krater', 'lava'], Musik: ['blumen', 'lila'],
   Kunst: ['lila', 'blumen'], Religion: ['efeu', 'rosa'], Ethik: ['efeu', 'rosa'], Sport: ['wiese', 'see'], Informatik: ['planet', 'kristall'],
-  Französisch: ['rosa', 'obstgarten'], Sonstiges: ['gold', 'koralle'],
+  Französisch: ['rosa', 'obstgarten'], Sonstiges: ['gold', 'koralle'], 'Dooms Day': ['krater', 'lava', 'vulkan'],
 };
 function islandOf(subj) {
   const list = G.islandList(); if (!list.length) return null;
@@ -747,6 +926,7 @@ const foldState = (() => { try { return JSON.parse(localStorage.getItem('lzui') 
 const foldKey = key => key[0] === '*' ? key : (meta.active || '') + '|' + key; // '*': the same for every profile (App tab)
 function foldSet(key, on) {
   if (on) foldState[foldKey(key)] = 1; else delete foldState[foldKey(key)];
+  if (sandbox) return; // a developer test run keeps its open cards in memory only
   try { localStorage.setItem('lzui', JSON.stringify(foldState)); } catch (e) { /* a full storage only forgets the open cards */ }
 }
 /** a card that folds open: the head shows a picture, the title, one line and the numbers on the right (like the
@@ -796,11 +976,12 @@ function viewHome() {
   const box = el('div', null,
     el('div', { class: 'topbar' }, avatarEl(p, () => go('me'), 'Mein Profil'),
       el('div', { class: 'spacer hello' }, 'Hallo ' + p.name + '!'),
-      el('button', { class: 'btn-ghost', onclick: () => withPin(() => { setParentFrom(meta.active); parentTab = null; go('parent'); }), 'aria-label': 'Eltern' }, '⚙︎ Eltern')));
+      sandbox ? null : el('button', { class: 'btn-ghost', onclick: () => withPin(() => { setParentFrom(meta.active); parentTab = null; go('parent'); }), 'aria-label': 'Eltern' }, '⚙︎ Eltern')));
   if (!Object.keys(cur.packs).length && !(cur.prog.dayArchive || []).length) {
     add(box, el('div', { class: 'card center' }, el('div', { class: 'big-emoji' }, '📦'), el('h2', null, 'Noch kein Lernpaket'),
       el('p', { class: 'muted' }, 'Mama oder Papa importieren ein Paket mit dem Stoff aus der Schule.'),
       el('button', { class: 'btn-pri', onclick: () => withPin(() => go('import')) }, 'Paket importieren')));
+    if (devOn() && !sandbox) add(box, doomCard());
     return box;
   }
   const g = G.gs(), today = Math.round((cur.prog.days[dayStr()] || 0) / 60);
@@ -822,6 +1003,7 @@ function viewHome() {
     todo.length > 4 ? el('p', { class: 'small muted' }, `… und ${todo.length - 4} mehr auf den Inseln`) : null));
   add(box, el('h2', null, 'Deine Inseln'));
   for (const subj of subjects()) add(box, islandCard(subj));
+  if (devOn() && !sandbox) add(box, doomCard()); // developer mode: the test island (dev.js)
   // the app always starts here: pay a week finished in a session that was never closed
   const paidWeek = checkWeek();
   if (paidWeek) { const w = weekWin(paidWeek); setTimeout(() => toast(w.title + (w.thisWeek ? ' – ' + w.where : ''), 4000), 300); }
@@ -918,6 +1100,7 @@ function viewSubject() {
       el('div', { class: 'small muted' }, `Held ${rank} von ${heroes.length} · noch ${b - coins} 🪙 bis zum nächsten Helden`));
   } else if (heroes.length > 1) add(lad, el('div', { class: 'small' }, `Alle ${heroes.length} Helden freigeschaltet! 🎉`));
   if (packs.length) add(box, lad, el('p', { class: 'small muted legend' }, '❓ offene Fragen · 🪙 Münzen geholt · Karte antippen zum Aufklappen'));
+  if (sandbox && subj === DOOM) add(box, devPanel(subj)); // developer test run: the tools (dev.js)
   const k = id => 'isl:' + subj + ':' + id; // the cards' open state is kept per island
   // 2.3: every part of the island is a card that folds open
   // fights lost (under 70 % right): their next try asks only the open questions
@@ -1821,6 +2004,7 @@ function parentAppTab(box) {
   add(box, foldCard({ key: '*par:backup', pic: tileEl('💾'), title: 'Backup', sub: 'All profiles, packs and progress of this phone',
     body: () => [el('p', { class: 'small muted' }, 'All profiles, packs and progress live only on this device. Download a backup now and then (and before changing phones).'),
       el('div', { class: 'row wrap' }, el('button', { onclick: downloadBackup }, 'Download backup'), el('button', { onclick: () => restoreBackup() }, 'Restore backup'))] }));
+  add(box, devParentCard()); // dev.js
 }
 /** topics grouped by subject: questions right in time (done) of all, per topic. Topic ids are per pack, so a topic is
     counted per subject and topic id */
@@ -1859,6 +2043,14 @@ function parentKidTab(box) {
       if (recaps.length) out.push(el('details', { class: 'recaps' }, el('summary', null, `Daily recaps (${recaps.length}, newest ${fmtDate(recaps[0].daily.date)})`),
         recaps.map(pk => el('div', { class: 'list-item' }, el('div', { class: 'spacer' }, el('b', null, fmtDate(pk.daily.date) + ' · ' + subjectOf(pk)),
           el('div', { class: 'small muted' }, `${pk.daily.title || pk.title} · ${pk.items.length} items · ${cur.prog.dayStars[pk.id] ? '★'.repeat(cur.prog.dayStars[pk.id]) : 'not done yet'}`)), removeBtn(pk)))));
+      // 2.5: packs set aside because they were broken (by the start or on the rescue screen)
+      const bad = store.get('lz.bad.' + p.id, {}) || {};
+      if (Object.keys(bad).length) out.push(el('div', { class: 'card', style: 'border-color:var(--bad)' }, el('b', null, 'Set aside (broken)'),
+        Object.entries(bad).map(([k, b]) => el('div', { class: 'list-item' }, el('div', { class: 'spacer' }, el('b', null, String((b.pack && b.pack.title) || k)),
+          el('div', { class: 'small muted' }, `${b.why || '?'} · ${b.at ? fmtDate(dayStr(new Date(b.at))) : ''}`)),
+          el('button', { class: 'btn-sm', onclick: () => { const blob = new Blob([JSON.stringify(b.pack, null, 1)], { type: 'application/json' }); const a = el('a', { href: URL.createObjectURL(blob), download: `broken-${k}.json` }); add(document.body, a); a.click(); a.remove(); } }, 'Download'),
+          el('button', { class: 'btn-sm btn-danger', onclick: () => { if (confirm(`Delete the broken pack "${(b.pack && b.pack.title) || k}" for good?`)) { const all = store.get('lz.bad.' + p.id, {}) || {}; delete all[k]; if (Object.keys(all).length) store.set('lz.bad.' + p.id, all); else store.del('lz.bad.' + p.id); go('parent'); } } }, 'Delete'))),
+        el('p', { class: 'small muted' }, 'Import a fixed version of the pack to use it again. In the update file a changed version is ticked to come back; the same version stays away unless you tick “bring back”.')));
       if (old.length) out.push(el('button', { class: 'btn-sm', onclick: () => { if (confirm(`Archive ${old.length} daily recaps older than 60 days for ${p.name}? Their questions and answers are removed; the timeline keeps date, title and stars.`)) { archiveDays(60); go('parent'); } } }, `Archive ${old.length} recaps older than 60 days`));
       out.push(el('p'), el('button', { class: 'btn-pri', onclick: () => go('import') }, 'Import pack'));
       return out;
@@ -1959,7 +2151,7 @@ function archiveDays(maxAge) {
 }
 function deleteProfile(pr) {
   if (!confirm(`Delete ${pr.name} with all packs and progress on this device?`)) return;
-  store.del('lz.packs.' + pr.id); store.del('lz.prog.' + pr.id);
+  store.del('lz.packs.' + pr.id); store.del('lz.prog.' + pr.id); store.del('lz.bad.' + pr.id);
   meta.profiles = meta.profiles.filter(x => x.id !== pr.id);
   if (meta.active === pr.id) meta.active = meta.profiles[0] ? meta.profiles[0].id : null;
   if (parentFrom === pr.id) setParentFrom(meta.active); // the player was deleted: the one open now plays after the page
@@ -2013,7 +2205,7 @@ function viewImport() {
         el('button', { class: 'btn-pri btn-big', onclick: async e => {
           const btn = e.currentTarget; // currentTarget is gone after the await
           btn.disabled = true; btn.textContent = 'Installing …';
-          try { const k = await G.installAssets(p); toast(`Installed ${k} images`); go('parent'); }
+          try { const k = await G.installAssets(p); toast(`Installed ${k} images`); if (view === 'import') go('parent'); } // left the page meanwhile: stay where you are
           catch (err) { toast('Failed: ' + err.message, 5000); btn.disabled = false; btn.textContent = 'Install graphics'; }
         } }, 'Install graphics'));
       return;
@@ -2068,6 +2260,7 @@ function viewImport() {
             if (pg && bringBack(pg, pk)) store.set('lz.prog.' + pid, pg);
           }
           if (!store.set('lz.packs.' + pid, packs)) { cur = null; return; } // store.set shows the error; no success toast
+          clearBad(pid, list.map(pk => pk.id));
         }
         cur = null; toast(list.length > 1 ? `Imported ${list.length} packs` : 'Imported' + (notes[0] ? ': ' + notes[0] : '')); go('parent');
       } }, list.length > 1 ? `Import ${list.length} packs` : 'Import'));
@@ -2123,7 +2316,15 @@ function updateImport(out, bundle, list, warns) {
   // the real update file (bundle with a version): archived recaps and removed packs stay away unless ticked; a single pack file brings them back
   const ver = bundle && bundle.format === 'lernpack-bundle-1' && bundle.version ? String(bundle.version) : '', isUpd = !!ver;
   const extra = {}; // `${pid}|${packId}` -> ticked: bring back (archived/removed) or import anyway (older)
-  const tick = (pid, r) => { const k = pid + '|' + r.pk.id; if (!(k in extra)) extra[k] = r.st !== 'older' && !isUpd; return k; };
+  const tick = (pid, r) => {
+    const k = pid + '|' + r.pk.id;
+    if (!(k in extra)) { // 2.5: a pack set aside as broken comes back when the file carries a changed (fixed) version of it
+      const b = r.st === 'removed' && (store.get('lz.bad.' + pid, {}) || {})[r.pk.id];
+      const sig = x => JSON.stringify(Object.assign({}, x, { for: undefined })); // "for" only says whose it is
+      extra[k] = (r.st !== 'older' && !isUpd) || !!(b && sig(b.pack) !== sig(r.pk));
+    }
+    return k;
+  };
   const mineOf = pr => list.filter(pk => pk.for.some(n => pick[firstName(n)] === pr.id));
   const XTXT = { archived: 'archived recap – bring back', removed: 'removed on this phone – bring back', older: 'OLDER than on this phone – import anyway' };
   const plan = el('div');
@@ -2179,6 +2380,7 @@ function updateImport(out, bundle, list, warns) {
         // prog first: if the packs write then fails, a brought-back recap is only missing (offered as new next time) and its paid coins stay recorded
         if (pgCh && !store.set('lz.prog.' + pr.id, pg)) { cur = null; return; } // store.set shows the error; no success toast
         if (packs && !store.set('lz.packs.' + pr.id, packs)) { cur = null; return; }
+        clearBad(pr.id, rows.map(r => r.pk.id));
       }
       const parts = [nNew + nUpd + nBack ? `Done: ${nNew} new, ${nUpd} updated${nBack ? `, ${nBack} back` : ''}` : 'Everything was already up to date',
         nStay ? `${nStay} not imported (archived, removed or older)` : null,
