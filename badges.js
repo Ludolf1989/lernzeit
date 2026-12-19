@@ -22,6 +22,8 @@ const B = (() => {
     island: 'Only on this island.',
   };
   // kind: count | state | moment · stat/n: see LABEL · isl: one per island · lvl: the I–III tab · ha: overrides HA[tier]
+  // 2.7: note (the sheet's small line, wins over NOTE[fam]) · avail() (the album lists it only when true, or earned) ·
+  // live (its data starts with its own catalogue version: a later scan pays it like a new sticker, not as retro)
   // ids are stable forever (stored): never rename one, only add new ones with since = CAT_V + 1
   const DEFS = [
     // Streaks
@@ -37,10 +39,16 @@ const B = (() => {
     { id: 'payback', fam: 'fight', tier: 'S', kind: 'moment', test: 'payback', glyph: '🥊', since: 1, name: 'Payback', line: 'Ding ding. I asked for a rematch.', rule: 'Win a fight you lost before.', goal: 'Win a lost fight' },
     { id: 'comeback-kid', fam: 'fight', tier: 'B', kind: 'moment', test: 'comeback', glyph: '💤', since: 1, name: 'Comeback Kid', line: 'K.O.? I was just resting my eyes.', rule: 'Get knocked out, tap "Nochmal" and win that same fight.', goal: 'Win after a K.O.' },
     { id: 'boss-slayer', fam: 'fight', tier: 'S', kind: 'count', stat: 'bosses', n: 1, glyph: '👑', since: 1, name: 'Boss Slayer', line: "Nice crown. I'll keep it.", rule: 'Beat your first boss.', goal: 'Beat a boss' },
+    // 2.7 (catalogue version 2): the run look. Shown in the album only where a run is possible (app.js runAvail)
+    { id: 'finish-line', fam: 'fight', tier: 'B', ha: 0, kind: 'moment', test: 'finish', glyph: '🏁', since: 2, name: 'Finish Line', line: "I broke the tape. Where's the water?", rule: 'Win your first run (Lauf).', goal: 'Win a run',
+      note: 'Only in the Lauf look. Any won run counts, a boss too.', avail: () => typeof runAvail === 'function' && !!runAvail() },
     // Coins
     { id: 'piggy-bank', fam: 'coin', tier: 'B', kind: 'count', stat: 'coins', n: 100, glyph: '🐷', since: 1, name: 'Piggy Bank', line: "Coin on my nose. Don't make me sneeze.", rule: 'Collect 100 coins.', goal: '100 coins' },
     { id: 'treasure-chest', fam: 'coin', tier: 'S', kind: 'count', stat: 'coins', n: 500, glyph: '💰', since: 1, name: 'Money Mountain', line: 'The pile got bigger.', rule: 'Collect 500 coins.', goal: '500 coins' },
     { id: 'golden-goose', fam: 'coin', tier: 'G', kind: 'count', stat: 'coins', n: 1000, glyph: '🥚', since: 1, name: 'Golden Goose', line: 'I only lay the shiny ones.', rule: 'Collect 1,000 coins.', goal: '1,000 coins' },
+    // 2.7 (catalogue version 2): Goldsplitter. live: its data starts with 2.7.0, so a later scan pays it (never retro)
+    { id: 'fraction-pilot', fam: 'coin', tier: 'B', kind: 'count', stat: 'pieces', n: 8, live: true, glyph: '✈️', since: 2, name: 'Fraction Pilot', line: "Eight slices, one coin. I'm landing.", rule: 'Turn 8 Goldsplitter into your first whole coin.', goal: '8 Goldsplitter',
+      note: 'Every right answer to a new or still-open question gives 1 Goldsplitter. 8 of them make one whole coin, worth 1 point.', avail: () => typeof G.gsplitOn !== 'function' || !!G.gsplitOn() },
     // Cups
     { id: 'cup-collector-1', fam: 'cup', tier: 'B', kind: 'count', stat: 'cups', n: 1, lvl: 1, glyph: '🏆', since: 1, name: 'Cup Collector I', line: 'This cup is heavier than me.', rule: 'Win 1 weekly cup.', goal: '1 weekly cup' },
     { id: 'cup-collector-2', fam: 'cup', tier: 'S', kind: 'count', stat: 'cups', n: 5, lvl: 2, glyph: '🏆', since: 1, name: 'Cup Collector II', line: 'I need a bigger shelf.', rule: 'Win 5 weekly cups.', goal: '5 weekly cups' },
@@ -53,7 +61,7 @@ const B = (() => {
     { id: 'island-liberator', fam: 'island', isl: true, tier: 'G', ha: 20, kind: 'state', stat: 'islClear', glyph: '🚩', since: 1, name: 'Island Liberator', line: 'Flag up. The bad guys packed their bags.', rule: 'Have every quest on this island cleared at the same time.', goal: 'Clear every quest' },
   ];
   const CAT_V = Math.max(...DEFS.map(d => d.since)); // catalogue version: a new wave scans only its own defs
-  const LABEL = { row: 'Best row', wins: 'Fights won', bosses: 'Bosses beaten', coins: 'Coins', cups: 'Weekly cups', islWins: 'Fights won here', islCoins: 'Coins here', islClear: 'Quests cleared here' };
+  const LABEL = { row: 'Best row', wins: 'Fights won', bosses: 'Bosses beaten', coins: 'Coins', cups: 'Weekly cups', islWins: 'Fights won here', islCoins: 'Coins here', islClear: 'Quests cleared here', pieces: 'Goldsplitter' };
   const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   // moment tests on one fight-end payload (game.js book); never retro
   const MOMENT = {
@@ -61,6 +69,7 @@ const B = (() => {
     closeCall: d => d.won && d.heroU <= d.U && d.heroMax >= 2 * d.U, // one more full mistake would have been the K.O.
     payback: d => d.won && d.wasLost,
     comeback: d => d.won && d.kosHere >= 1,
+    finish: d => d.won && d.show === 'run', // 2.7: any won run (a settled win sends no fight-end)
   };
   let fresh = [];  // keys unlocked since the last fight-start: the summary card
   const wait = []; // the modal queue (later/pump)
@@ -104,6 +113,7 @@ const B = (() => {
       case 'bosses': return Math.max(+g.bossWins || 0, won(pr.bosses));
       case 'coins': return Object.values(g.coins || {}).reduce((a, x) => a + (+x || 0), 0);
       case 'cups': return Object.keys(g.weeks || {}).length;
+      case 'pieces': return +g.piecesTotal || 0; // 2.7: every Goldsplitter ever (8 = the first whole point)
       case 'islCoins': return +(g.coins || {})[subj] || 0;
       case 'islWins': {
         let n = 0;
@@ -161,12 +171,13 @@ const B = (() => {
   /** global count stickers and every island now (no moments) */
   function check() { if (!enabled()) return []; ensure(); return checkGlobals(null, null).concat(checkIslands(islandsWithPacks())); }
   /** the first scan (retro): what the child earned before unlocks at once, marked retro, without a "new" card; its points
-      come as one capped start bonus. A later catalogue version scans only its new defs and pays nothing. */
+      come as one capped start bonus. A later catalogue version scans only its new defs and pays nothing, except a live
+      def (2.7): its data is newer than the sticker, so it is paid as a new one (stickers on or off at the update alike). */
   function scan() {
     const b = state(), from = +b.v || 0, first = !from, found = [];
     if (first) b.n.bestRow = Math.max(b.n.bestRow, +G.gs().bestRow || 0); // later rows are live (only counting answers)
     for (const d of DEFS) if (d.since > from && d.kind !== 'moment')
-      for (const subj of d.isl ? islandsWithPacks() : [null]) if (!b.got[keyOf(d, subj)] && met(d, subj)) { const u = unlock(d, subj, { retro: true }); if (u) found.push(u); }
+      for (const subj of d.isl ? islandsWithPacks() : [null]) if (!b.got[keyOf(d, subj)] && met(d, subj)) { const u = unlock(d, subj, { retro: first || !d.live }); if (u) found.push(u); }
     let bonus = 0;
     if (first && !b.fixed) {
       const sum = found.reduce((a, u) => a + haOf(u.def), 0);
@@ -219,7 +230,7 @@ const B = (() => {
     const r0 = cur.prog.badges; if (!was && plain(r0) && plain(r0.n)) r0.n.row = 0;
     const r = onLoad();
     if (!saveProg()) { cur = null; return { failed: true }; }
-    return r || { n: gotKeys(state()).length, bonus: 0 };
+    return { n: gotKeys(state()).length, bonus: (r && r.bonus) || 0 }; // all the child's stickers (a v1 album scanned for v2 counts only the new ones)
   }
   function setBonus(on) { if (!enabled()) return; state().bonus = !!on; saveProg(); }
 
@@ -291,7 +302,7 @@ const B = (() => {
       const box = el('div', { class: 'center stk-sheet' }, art(d, { size: 'lg', locked, subj }), el('h2', null, d.name),
         e ? el('p', { class: 'stk-line' }, '“' + d.line + '”') : null,
         el('p', null, el('b', null, locked ? 'How to get it: ' : 'How you got it: '), d.rule),
-        NOTE[d.fam] ? el('p', { class: 'small muted' }, NOTE[d.fam]) : null);
+        d.note || NOTE[d.fam] ? el('p', { class: 'small muted' }, d.note || NOTE[d.fam]) : null);
       if (locked && d.kind !== 'moment') {
         const p = progress(d, subj);
         add(box, el('div', { class: 'bar' }, el('div', { style: `width:${Math.round(100 * Math.min(1, p.need ? p.have / p.need : 0))}%` })),
@@ -375,9 +386,14 @@ const B = (() => {
       const b = state(), n = gotKeys(b).length;
       if (b.q.length) { b.q = []; saveProg(); } // opening the album shows everything
       const box = el('div', { lang: 'en' }, top, el('p', { class: 'muted' }, `${plural(n, 'sticker', 'stickers')} so far`));
-      const section = (title, defs, subj) => el('div', { class: 'card' },
-        el('div', { class: 'row' }, el('h3', { class: 'spacer' }, title), el('span', { class: 'small muted' }, `${defs.filter(d => b.got[keyOf(d, subj)]).length}/${defs.length}`)),
-        el('div', { class: 'stk-grid' }, defs.map(d => cell(d, subj, b))));
+      // 2.7: a sticker that cannot be earned here stays hidden (its avail()), unless it was earned; the count follows
+      const can = d => { try { return !d.avail || !!d.avail(); } catch (e) { return false; } };
+      const section = (title, all, subj) => {
+        const defs = all.filter(d => b.got[keyOf(d, subj)] || can(d));
+        return el('div', { class: 'card' },
+          el('div', { class: 'row' }, el('h3', { class: 'spacer' }, title), el('span', { class: 'small muted' }, `${defs.filter(d => b.got[keyOf(d, subj)]).length}/${defs.length}`)),
+          el('div', { class: 'stk-grid' }, defs.map(d => cell(d, subj, b))));
+      };
       for (const fam of ['streak', 'fight', 'coin', 'cup']) add(box, section(FAM[fam].t, DEFS.filter(d => d.fam === fam), null));
       const isl = DEFS.filter(d => d.isl), withPacks = islandsWithPacks();
       const earnedOn = Object.keys(b.got).map(defOf).filter(x => x.d && x.d.isl).map(x => x.subj);
@@ -465,7 +481,7 @@ const B = (() => {
       const dm = t => { const x = new Date(t); return `${x.getDate()}.${x.getMonth() + 1}.`; };
       return foldCard({ key: 'par:stickers', pic: tileEl('🏅'), title: 'Stickers', sub: on ? `On · ${plural(keys.length, 'sticker', 'stickers')} · ${pts} ${pts === 1 ? 'point' : 'points'} from stickers` : 'Off',
         body: () => {
-          const out = [el('p', { class: 'small muted' }, `A sticker album for ${p.name}: stickers for answers right in a row, wins, coins and weekly cups. Most stickers pay a one-time bonus of 5 to 50 points; the island stickers Landed and Treasure Hunter pay none (Island Liberator 20 per island).`),
+          const out = [el('p', { class: 'small muted' }, `A sticker album for ${p.name}: stickers for answers right in a row, wins, coins and weekly cups. Most stickers pay a one-time bonus of 5 to 50 points; the island stickers Landed and Treasure Hunter and the Finish Line sticker pay none (Island Liberator 20 per island).`),
             el('label', { class: 'row check' }, el('input', { type: 'checkbox', checked: on, onchange: e => {
               if (e.target.checked) {
                 if (!(cur.prog.badges && cur.prog.badges.v) && !confirm(`Turn stickers on for ${p.name}? Stickers already earned unlock at once. Their points come as one "Sticker: start bonus" line of at most 50 points.`)) { e.target.checked = false; return; }

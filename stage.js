@@ -1,7 +1,8 @@
 /* Lernzeit 2.0 fight stage: one canvas with the scene, two fighters animated from sprite atlases, the coin with its
    time ring, hit sparks, speech bubbles, dizzy stars and floating numbers. game.js decides what happens (rules,
    health, coins); this file only shows it. Every move returns a Promise, so game.js can chain the scenes.
-   Without the private graphics the fighters are big emoji and the scene a colour gradient. */
+   Without the private graphics the fighters are big emoji and the scene a colour gradient.
+   2.7: an optional layer (run.js, the run look "Lauf") paints the scene and moves the fighters between two questions. */
 'use strict';
 const ST = (() => {
   const now = () => performance.now();
@@ -39,7 +40,8 @@ const ST = (() => {
 
   /* ---------------------------------------------------------------- scene */
   /** mount the canvas into `host` and build a new scene.
-      o: { bg: url|null, grad: css colours [top, bottom], ground: 0..1, hero: {f, url, emoji, name}, foe: {...}, boss } */
+      o: { bg: url|null, grad: css colours [top, bottom], ground: 0..1, hero: {f, url, emoji, name}, foe: {...}, boss,
+           layer } layer (2.7, run.js): { draw(cx, W, Hh, t, sc), ground(), front? } draws the scene instead of the picture */
   function mount(host, o) {
     unmount();
     gen++;
@@ -49,6 +51,7 @@ const ST = (() => {
     sc = {
       gen, bg: o.bg ? image(o.bg) : null, grad: o.grad || ['#7fb3d5', '#d6c9a8'], ground: o.ground || 0.86,
       hero: actor(o.hero, 'hero'), foe: actor(o.foe, 'foe', o.boss), fx: [], shakeT: 0, shakeA: 0, coin: null,
+      layer: o.layer || null,
     };
     const size = () => {
       if (!cv) return;
@@ -75,11 +78,19 @@ const ST = (() => {
       lift: 0, anim: 'idle', a: null, t0: now(), loop: true, end: null, alpha: 1, flash: 0, down: false, dizzy: false, kb: 0,
     };
   }
-  /** display height of a fighter in css px */
-  const dispH = a => Hh * (a.boss ? 0.66 : 0.54);
+  /** display height of a fighter in css px (2.7: sz scales it, minions of the run look are 0.85) */
+  const dispH = a => Hh * (a.boss ? 0.66 : 0.54) * (a.sz || 1);
+  /** a run layer that threw once is switched off: the scene falls back to the picture or gradient */
+  const layerOn = () => !!(sc.layer && !sc.layerOff);
+  function layerFail(e) {
+    sc.layerOff = true; sc.layerErr = e;
+    try { console.warn('stage layer', e); } catch (x) { /* no console */ }
+  }
   /** the scene's ground line in canvas px: the picture is drawn as "cover" anchored at the bottom, so a stage wider
-      than the picture shows its lower part bigger and the ground moves down with it */
+      than the picture shows its lower part bigger and the ground moves down with it.
+      2.7: with a run layer, the duel floor's screen line that the layer reports */
   const groundY = () => {
+    if (layerOn()) { try { return sc.layer.ground() * Hh; } catch (e) { layerFail(e); } }
     const bg = sc.bg;
     if (!ready(bg)) return Hh * sc.ground;
     const s = Math.max(W / bg.naturalWidth, Hh / bg.naturalHeight);
@@ -150,14 +161,14 @@ const ST = (() => {
 
   /* ---------------------------------------------------------------- the coin */
   /** the coin drops between the fighters; frac() tells the share of time left (1 = full, 0 = up). kind 'chest' (2.6):
-      a chest instead of the coin, the same flight and clock ring */
-  function coinDrop(frac, kind) { if (sc) sc.coin = { x: 0.5, t0: now(), frac, state: 'drop', y: 0, chest: kind === 'chest' }; }
+      a chest instead of the coin, the same flight and clock ring. x (2.7, optional): where it drops (share, default 0.5) */
+  function coinDrop(frac, kind, x) { if (sc) sc.coin = { x: x != null ? x : 0.5, t0: now(), frac, state: 'drop', y: 0, chest: kind === 'chest' }; }
   function coinHide() { if (sc) sc.coin = null; }
   /** a fighter runs in and takes the coin; it flies to that side's HUD. Resolves when taken */
   async function coinTake(a, run = true) {
     if (!sc || !sc.coin) return;
     const my = sc.gen, c = sc.coin;
-    if (run) await moveTo(a, 0.5 - a.dir * 0.03, Math.abs(a.x - 0.5) * 2200, 'run');
+    if (run) await moveTo(a, c.x - a.dir * 0.03, Math.abs(a.x - c.x) * 2200, 'run');
     if (!alive(my) || !sc.coin) return;
     c.state = 'fly'; c.to = a.side; c.t1 = now();
     await wait(450);
@@ -174,15 +185,22 @@ const ST = (() => {
     if (t < sc.shakeT) { ox = (Math.random() - 0.5) * 2 * sc.shakeA; oy = (Math.random() - 0.5) * sc.shakeA; }
     cx.save(); cx.translate(ox, oy);
     try { // a drawing error must not leave the canvas state pushed (one save per frame would pile up)
-      drawBg();
+      drawBg(t);
       const order = [sc.hero, sc.foe].sort((p, q) => (p.anim.startsWith('attack') || p.anim === 'special' ? 1 : 0) - (q.anim.startsWith('attack') || q.anim === 'special' ? 1 : 0));
       for (const a of order) drawActor(a, t);
+      if (layerOn() && sc.layer.front) layerDraw('front', t); // 2.7: smoke, sparkles and fades in front of the fighters
       drawCoin(t);
       sc.fx = sc.fx.filter(f => t - f.t0 < f.dur);
       for (const f of sc.fx) drawFx(f, t);
     } finally { cx.restore(); }
   }
-  function drawBg() {
+  /** 2.7: one call into the run layer, in its own canvas state; an error switches the layer off for this scene */
+  function layerDraw(name, t) {
+    cx.save();
+    try { sc.layer[name](cx, W, Hh, t, sc); } catch (e) { layerFail(e); } finally { cx.restore(); }
+  }
+  function drawBg(t) {
+    if (layerOn()) { layerDraw('draw', t); if (!sc.layerOff) return; } // 2.7: the run layer paints the whole canvas itself
     const bg = sc.bg;
     if (ready(bg)) {
       // cover, anchored at the bottom (the ground line of the scene stays in view)
@@ -201,10 +219,15 @@ const ST = (() => {
     return an.frames[Math.min(n - 1, Math.max(0, k))];
   }
   function drawActor(a, t) {
-    const X = a.x * W + a.kb * W, G = groundY() - a.lift, D = dispH(a);
+    if (a.hidden) return; // 2.7: a minion that went up in smoke or ran off
+    // 2.7: feet (share) is the feet line while the run layer moves him; shadow (share, or null over a gap) its own line
+    const X = a.x * W + a.kb * W, G = (a.feet != null ? a.feet * Hh : groundY()) - a.lift, D = dispH(a);
+    const sy = a.shadow === undefined ? groundY() : a.shadow === null ? null : a.shadow * Hh;
     // shadow
-    cx.globalAlpha = 0.25 * a.alpha; cx.fillStyle = '#000';
-    cx.beginPath(); cx.ellipse(X, groundY() + 2, D * 0.28, D * 0.06, 0, 0, Math.PI * 2); cx.fill();
+    if (sy != null) {
+      cx.globalAlpha = 0.25 * a.alpha; cx.fillStyle = '#000';
+      cx.beginPath(); cx.ellipse(X, sy + 2, D * 0.28, D * 0.06, 0, 0, Math.PI * 2); cx.fill();
+    }
     cx.globalAlpha = a.alpha;
     const fr = ready(a.atlas) ? frameOf(a, t) : null;
     if (fr) {
@@ -218,9 +241,11 @@ const ST = (() => {
         cx.drawImage(a.atlas, fx, fy, fw, fh, -ax * s, -ay * s, fw * s, fh * s); cx.restore();
       }
     } else {
-      // emoji fighter: bobbing, tilted on attacks, lying on K.O.
+      // emoji fighter: bobbing, tilted on attacks, lying on K.O. (2.7: in the run look he also bobs while he runs or walks)
       cx.save(); cx.translate(X, G);
-      const bob = a.anim === 'idle' ? Math.sin(t / 380) * D * 0.02 : 0;
+      const bob = a.anim === 'idle' ? Math.sin(t / 380) * D * 0.02
+        : sc.layer && a.anim === 'run' ? -Math.abs(Math.sin(t / 85)) * D * 0.04
+        : sc.layer && a.anim === 'walk' ? -Math.abs(Math.sin(t / 130)) * D * 0.03 : 0;
       const tilt = a.down ? Math.PI / 2 * -a.dir : /attack|special|jump/.test(a.anim) ? 0.25 * a.dir : a.anim === 'hurt' ? -0.25 * a.dir : 0;
       cx.rotate(tilt); cx.scale(-a.dir, 1); // emoji look left by default
       cx.font = `${Math.round(D * 0.8)}px system-ui, "Noto Color Emoji", sans-serif`; cx.textAlign = 'center'; cx.textBaseline = 'bottom';
@@ -352,8 +377,9 @@ const ST = (() => {
 
   /* ---------------------------------------------------------------- moves (what game.js calls) */
   /** where a fighter's body and head are, as shares of the stage (for sparks, bubbles, numbers) */
-  const bodyOf = a => ({ x: a.x + a.kb, y: (groundY() - dispH(a) * 0.55) / Hh });
-  const headOf = a => ({ x: a.x + a.kb, y: Math.max(0.12, (groundY() - dispH(a) * 1.05) / Hh) });
+  const feetY = a => a.feet != null ? a.feet * Hh : groundY(); // 2.7: the run layer's feet line while it moves him
+  const bodyOf = a => ({ x: a.x + a.kb, y: (feetY(a) - dispH(a) * 0.55) / Hh });
+  const headOf = a => ({ x: a.x + a.kb, y: Math.max(0.12, (feetY(a) - dispH(a) * 1.05) / Hh) });
   /** reach: how close an attacker comes, as a share of the width (bodies touch) */
   const reach = (att, def) => Math.min(0.42, (dispH(att) * 0.42 + dispH(def) * 0.3) / W);
   /** the defender is hit: hurt animation, knock-back, white flash */
@@ -368,11 +394,11 @@ const ST = (() => {
     if (o.text) float(o.text, p.x, headOf(def).y, o.color || '#ff8787', o.big);
     const back = -def.dir * (o.big ? 0.06 : 0.035);
     play(def, 'hurt');
-    const t0 = now();
+    const t0 = now(), fast = !!sc.layer && !!reduce(); // 2.7 run look, reduced motion: the knock-back is instant (it must not move him in the next leg); Kampf as before
     await new Promise(res => {
       const step = () => {
         if (!alive(my)) { res(); return; }
-        const k = Math.min(1, (now() - t0) / 260); def.kb = back * Math.sin(k * Math.PI / 2);
+        const k = Math.min(1, (now() - t0) / (fast ? 1 : 260)); def.kb = back * Math.sin(k * Math.PI / 2);
         if (k < 1) requestAnimationFrame(step); else res();
       };
       step();
@@ -384,7 +410,7 @@ const ST = (() => {
     await new Promise(res => {
       const step = () => {
         if (!alive(my)) { res(); return; }
-        const k = Math.min(1, (now() - t1) / 300); def.kb = kb0 * (1 - k);
+        const k = Math.min(1, (now() - t1) / (fast ? 1 : 300)); def.kb = kb0 * (1 - k);
         if (k < 1) requestAnimationFrame(step); else res();
       };
       step();
@@ -446,10 +472,24 @@ const ST = (() => {
   async function cheer(a) { await play(a, 'taunt', { loop: false, min: 600 }); if (sc && !a.down) play(a, 'idle', { loop: true }); }
   /** bad guy runs off (end of a fight that was not decided) */
   async function flee(a) { a.dir = -a.dir; await moveTo(a, a.side === 'hero' ? -0.2 : 1.2, 700, 'run'); }
+  /** 2.7 run look: the next bad guy takes the foe's place. o: { f, url, emoji, boss, guard, sz }; he stands at share x
+      (also his home) and idles. Returns the new actor (null without a scene) */
+  function setFoe(o, x) {
+    if (!sc) return null;
+    o = o || {};
+    const a = actor(o, 'foe', o.boss);
+    a.x = a.home = x != null ? x : 0.8;
+    if (o.guard) a.guard = true;
+    if (o.sz) a.sz = o.sz;
+    sc.foe = a;
+    play(a, 'idle', { loop: true });
+    return a;
+  }
 
   return {
     mount, unmount, moves, play, moveTo, jumpTo, strike, takeHit, enter, dizzy, ko, cheer, flee,
     coinDrop, coinTake, coinHide, spark, float, bubble, effect, shake, projectile, wait,
     scene: () => sc, gen: () => gen, bodyOf, headOf, animOf,
+    setFoe, image, // 2.7: the run look (run.js and game.js)
   };
 })();

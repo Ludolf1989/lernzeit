@@ -1,6 +1,6 @@
 /* Lernzeit – practice what school asks for. Personal use, no tracking, data stays on the device. */
 'use strict';
-const VERSION = '2.6.1';
+const VERSION = '2.7.0';
 
 /* ------------------------------------------------------------------ helpers */
 const $ = (s, r = document) => r.querySelector(s);
@@ -510,9 +510,112 @@ function weakest(pack, ids, n, skip) {
   return ids.filter(id => !have.has(id)).map(id => entryByKey(pack.id + '/' + id)).filter(Boolean)
     .sort((a, b) => ((b.rec ? b.rec.wrong : 0) - (a.rec ? a.rec.wrong : 0)) || ((a.rec ? a.rec.box : 0) - (b.rec ? b.rec.box : 0))).slice(0, n).map(x => x.item.id);
 }
-/** a fight's questions and look. fight | rematch | boss: arg "packId#questId#fightId"; mistakes: the subject;
-    fehlerart: "subject|type" (one fight of at most 12) */
+/* ------------------------------------------------------------------ 2.7 the run look "Lauf": pilot island, switch, locks
+   settings.show = { subject: 'run' | 'arena' } (the kid switch), settings.showIsl (the parent's island), settings.showLock
+   (fights only). "Absent" is the default: Kampf everywhere until the child taps Lauf. Every read guards a missing or
+   broken value (a profile from before 2.7 has none of them). Nothing is cached: a few hundred items are counted. */
+const plainObj = o => !!o && typeof o === 'object' && !Array.isArray(o);
+const ownKey = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const showsOf = () => plainObj(cur.prog.settings.show) ? cur.prog.settings.show : {};
+/** a question with no text field (the phone's keyboard never opens): choice, kasus, order, numline "place" */
+const noTyping = item => ['choice', 'kasus', 'order'].includes(item.type) || (item.type === 'numline' && item.mode === 'place');
+/** the island with the most questions without typing (daily recaps, times tables and extra items not counted; ties:
+    the first name A–Z); null without such packs */
+function autoIsland() {
+  const n = {};
+  for (const pk of Object.values(cur.packs)) {
+    if (isDaily(pk) || Q.perfectPack(pk)) continue;
+    const s = subjectOf(pk); n[s] = (n[s] || 0) + pk.items.filter(it => !it.more && Q.visible(pk, it) && noTyping(it)).length;
+  }
+  return Object.keys(n).sort().reduce((a, s) => a === null || n[s] > n[a] ? s : a, null);
+}
+/** the pilot island and why: how 'parent' (settings.showIsl), 'child' (the child used the switch there, so it never
+    moves by itself) or 'auto'. subj null: no island for the run. noParent: the "Automatic" choice of the parent card.
+    An island counts only with packs a run can use (times tables alone always fight) */
+const runPacks = s => typeof s === 'string' && packsOf(s).some(p => !Q.perfectPack(p));
+function runIslandOf(noParent) {
+  const st = cur.prog.settings, has = runPacks;
+  if (!noParent && has(st.showIsl)) return { subj: st.showIsl, how: 'parent' };
+  const used = Object.keys(showsOf()).filter(has).sort()[0];
+  return used ? { subj: used, how: 'child' } : { subj: autoIsland(), how: 'auto' };
+}
+function runIsland() { return runIslandOf().subj; }
+/** a developer test run (dev.js): the switch shows before the first win */
+const devRun = () => typeof sandbox !== 'undefined' && !!sandbox;
+/** a dated test of a pack on this island (times tables too, daily recaps never) within CHECK_DAYS: its date, else null */
+function testLock(subj) {
+  let until = null;
+  for (const pk of packsOf(subj)) {
+    if (isDaily(pk)) continue;
+    const ex = activeExam(pk);
+    if (ex && ex.date && ex.left != null && ex.left <= CHECK_DAYS && (!until || ex.date < until)) until = ex.date;
+  }
+  return until;
+}
+/** a fight or boss on this island was won (settled ones too) */
+function islandWon(subj) {
+  const on = recs => Object.keys(recs || {}).some(k => { const r = recs[k], pk = cur.packs[k.slice(0, k.indexOf('#'))]; return !!(r && r.won && pk && subjectOf(pk) === subj); });
+  return on(cur.prog.fights) || on(cur.prog.bosses);
+}
+/** the look for a fight on this island: { look: 'run'|'arena', show: the switch is shown, why: null|'off'|'lock'|'other'|'test'|'nowin',
+    until: the test date, seen: (test lock) the switch would show without it, so the kid sees the lock line instead } */
+function runState(subj) {
+  const st = cur.prog.settings, kampf = why => ({ look: 'arena', show: false, why });
+  if (typeof RN === 'undefined') return kampf('off'); // no run.js: Kampf everywhere
+  if (st.showLock === true) return kampf('lock');
+  if (!subj || subj !== runIsland()) return kampf('other');
+  const until = testLock(subj); if (until) return Object.assign(kampf('test'), { until, seen: devRun() || islandWon(subj) });
+  if (!devRun() && !islandWon(subj)) return kampf('nowin'); // a developer test run shows it at once
+  const sh = showsOf();
+  return { look: ownKey(sh, subj) && sh[subj] === 'run' ? 'run' : 'arena', show: true, why: null };
+}
+/** the kid switch "⚔️ Kampf | 🏃 Lauf" of an island. Tapping the side that is not selected stores it; the selected side
+    does nothing. "Neu!" until the child picked a side once on this island (no key for it in settings.show) */
+function lookSwitch(subj) {
+  const sh = showsOf(), on = ownKey(sh, subj) && sh[subj] === 'run' ? 'run' : 'arena';
+  const pick = look => { if (look === on) return; cur.prog.settings.show = Object.assign({}, sh, { [subj]: look }); saveProg(); render(); };
+  const tab = (look, label, extra) => el('button', { class: 'ptab' + (look === on ? ' sel' : ''), role: 'tab', 'aria-selected': look === on ? 'true' : 'false', onclick: () => pick(look) }, label, extra);
+  return el('div', { class: 'ptabs look', role: 'tablist', 'aria-label': 'Kampf oder Lauf' },
+    tab('arena', '⚔️ Kampf'), tab('run', '🏃 Lauf', ownKey(sh, subj) ? null : [' ', el('span', { class: 'pill good' }, 'Neu!')]));
+}
+/** the parent's pace line: the last 7 days on the run island, runs against fights (fight kinds only, no times tables,
+    no Test-Check). Per minute = answers / minutes from start to end; per practice minute = answers / practice minutes */
+function runPace(subj, now) {
+  const t0 = (now || Date.now()) - 7 * DAY, out = { run: { k: 0, n: 0, ms: 0, secs: 0 }, arena: { k: 0, n: 0, ms: 0, secs: 0 } };
+  for (const s of cur.prog.sessions || []) {
+    if (!s || !(s.at > t0) || !s.fight) continue;
+    const arg = String(s.arg == null ? '' : s.arg);
+    let sj = null;
+    if (['fight', 'rematch', 'boss'].includes(s.mode)) { const pk = cur.packs[arg.split('#')[0]]; if (!pk || Q.perfectPack(pk)) continue; sj = subjectOf(pk); }
+    else if (s.mode === 'mistakes') sj = arg;
+    else if (s.mode === 'fehlerart') sj = arg.split('|')[0];
+    if (!sj || sj !== subj) continue;
+    const o = out[s.fight.show === 'run' ? 'run' : 'arena'];
+    o.k++; o.n += s.n || 0; o.ms += Math.max(0, (s.end || s.at) - s.at); o.secs += s.secs || 0;
+  }
+  const r1 = x => (Math.round(x * 10) / 10).toFixed(1);
+  const part = (o, one, many) => !o.k ? `no ${many}` : `${o.k} ${o.k === 1 ? one : many}: ${o.ms ? r1(o.n / (o.ms / 60000)) : '–'} answers per minute (${o.secs ? r1(o.n / (o.secs / 60)) : '–'} per practice minute)`;
+  out.line = `Last 7 days on ${subj}: ${part(out.run, 'run', 'runs')} · ${part(out.arena, 'fight', 'fights')}`;
+  return out;
+}
+/** a run is possible somewhere (Finish Line's avail): it does not change around test weeks */
+function runAvail() { return typeof RN !== 'undefined' && cur.prog.settings.showLock !== true && !!runIsland(); }
+/** the look of a fight plan: Kampf for the Test-Check, times tables and wherever runState says so */
+function lookFor(spec) {
+  try {
+    const pk = spec.pid ? cur.packs[spec.pid] : null;
+    if (spec.kind === 'check' || spec.timed || (pk && Q.perfectPack(pk))) return 'arena';
+    return runState(spec.subj).look === 'run' ? 'run' : 'arena';
+  } catch (e) { return 'arena'; } // the look never stops a fight
+}
+/** a fight's questions and look (spec.show, 2.7). fight | rematch | boss: arg "packId#questId#fightId"; mistakes: the
+    subject; fehlerart: "subject|type" (one fight of at most 12) */
 function fightPlan(mode, arg) {
+  const plan = planOf(mode, arg);
+  if (plan && plan.spec) plan.spec.show = lookFor(plan.spec);
+  return plan;
+}
+function planOf(mode, arg) {
   if (mode === 'check') { // 2.4 Test-Check, arg = the pack id
     const pk = cur.packs[arg], c = pk && checkOf(pk);
     if (!c || c.done) return null;
@@ -597,7 +700,9 @@ function bookSession(full) {
   S.booked = true;
   const Gm = S.game, res = Gm ? G.book(S) : null;
   cur.prog.sessions.push({ at: S.start, end: Date.now(), mode: S.mode, arg: S.arg != null ? String(S.arg).slice(0, 80) : undefined, full, n: S.right + S.wrong + S.partial, right: S.right, wrong: S.wrong, partial: S.partial, slow: (S.slowKeys || []).filter(k => !S.wrongKeys.includes(k)).length, size: Gm && Gm.kind === 'check' ? Gm.n : undefined, secs: Math.round(S.secs),
-    fight: Gm ? { kind: Gm.kind, won: !!Gm.won, stars: res ? res.stars : 0, coins: Gm.coins, ko: Gm.kosHere + (Gm.ko ? 1 : 0) } : undefined });
+    fight: Gm ? Object.assign({ kind: Gm.kind, won: !!Gm.won, stars: res ? res.stars : 0, coins: Gm.coins, ko: Gm.kosHere + (Gm.ko ? 1 : 0) },
+      Gm.show === 'run' ? { show: 'run', moveSecs: Math.round(S.moveSecs || 0) } : null, // 2.7: only runs (VS, legs and show waits, not practice time)
+      Gm.pieces ? { pieces: Gm.pieces } : null) : undefined }); // 2.7: Goldsplitter of this fight, only when it gave some
   cur.prog.sessions = cur.prog.sessions.slice(-300);
   saveProg();
 }
@@ -1227,9 +1332,13 @@ function viewQuest() {
     el('h1', { class: 'spacer', style: 'font-size:1.2rem' }, q.title)));
   const sub = [isDaily(pack) ? '📅 ' + dayLabel(pack.daily.date) : null, pack.title !== q.title ? pack.title : null, ex && questInFocus(pack, q) ? `${ex.title} ${whenText(ex)}` : null].filter(Boolean).join(' · ');
   if (sub) add(box, el('p', { class: 'small muted' }, sub));
+  // 2.7 the run look: the switch on the pilot island (never on times tables); a test lock shows one line instead
+  const rs = runState(subj), tt = Q.perfectPack(pack), runs = !tt && rs.look === 'run';
+  if (!tt && rs.show) add(box, lookSwitch(subj));
+  else if (!tt && rs.why === 'test' && rs.seen) add(box, el('p', { class: 'small muted lookline' }, 'Bis zum Test gibt es nur ⚔️ Kampf. Danach kannst du wieder 🏃 laufen.'));
   // the next step at the top
   // order: an unwon fight, the unbeaten boss; times tables (coins per fight): then a fight, then the boss whose coin is still open today
-  const fightBtn = f => add(box, primaryBtn(`⚔️ Kampf ${st.fights.indexOf(f) + 1}: ${f.title}`, () => startSession('fight', [pid, qid, f.id].join('#'))));
+  const fightBtn = f => add(box, primaryBtn(`${runs ? '🏃 Lauf' : '⚔️ Kampf'} ${st.fights.indexOf(f) + 1}: ${f.title}`, () => startSession('fight', [pid, qid, f.id].join('#'))));
   const unwon = st.fights.find(f => !f.won), coinF = st.perfect ? st.fights.find(f => f.coins) : null;
   const bossCoin = st.perfect && st.bossOpen && st.bossCoins > 0;
   if (unwon) fightBtn(unwon);
@@ -1250,7 +1359,7 @@ function viewQuest() {
       el('div', { class: 'spacer', onclick: start }, el('b', null, f.title),
         el('div', { class: 'small muted' }, f.won ? starsEl(f.stars) : null, f.won ? ' ' : null, [G.nameOf(foe), `${f.ids.length} ${f.ids.length === 1 ? 'Frage' : 'Fragen'}`, st.perfect ? (f.coins ? '🪙 1 bei 100 %' : '🪙 ✓ heute') : f.coins || f.chests ? prizeText(f.coins, f.chests) : '🪙 ✓', f.back ? `↻ ${f.open} offen` : f.lost && f.open ? `✗ ${f.open} offen` : null].filter(Boolean).join(' · '))),
       sheet ? el('button', { class: 'btn-sm', 'aria-label': 'Merkblatt', onclick: () => showSheet(tid, pack) }, '📖') : null,
-      el('button', { class: 'btn-sm' + (f.won && !f.back ? '' : ' btn-pri'), 'aria-label': 'Kämpfen', onclick: start }, f.back ? '↻' : '⚔️')));
+      el('button', { class: 'btn-sm' + (f.won && !f.back ? '' : ' btn-pri'), 'aria-label': runs ? 'Laufen' : 'Kämpfen', onclick: start }, f.back ? '↻' : runs ? '🏃' : '⚔️')));
   });
   if (st.hasBoss) {
     const boss = Q.bossFor(pack, q), br = Q.bossRec(pack, q.id) || {};
@@ -1345,7 +1454,7 @@ function viewPractice() {
   const q = S.queue[S.i], entry = entryByKey(q.key);
   if (!entry) { S.queue.splice(S.i, 1); return viewPractice(); }
   // leaving a fight that is decided (won, escaped, K.O.) needs no question
-  const quit = el('button', { class: 'btn-ghost', onclick: () => { if (Gm.ended || Gm.ko || confirm(S.mode !== 'check' ? 'Kampf beenden? Er zählt dann als nicht gewonnen.' : (cur.prog.tcheck || {})[S.arg] === dayStr() ? 'Test-Check beenden? Für heute ist er dann vorbei.' : 'Test-Check beenden? Er wartet dann noch auf dich.')) finishSession(); }, 'aria-label': 'Beenden' }, '✕');
+  const quit = el('button', { class: 'btn-ghost', onclick: () => { if (Gm.ended || Gm.ko || confirm(S.mode !== 'check' ? (Gm.show === 'run' ? 'Lauf beenden? Er zählt dann als nicht gewonnen.' : 'Kampf beenden? Er zählt dann als nicht gewonnen.') : (cur.prog.tcheck || {})[S.arg] === dayStr() ? 'Test-Check beenden? Für heute ist er dann vorbei.' : 'Test-Check beenden? Er wartet dann noch auf dich.')) finishSession(); }, 'aria-label': 'Beenden' }, '✕');
   const sound = el('button', { class: 'btn-ghost', 'aria-label': 'Ton an oder aus', onclick: e => { const m = !G.muted(); localStorage.setItem('lz.mute', m ? '1' : '0'); e.currentTarget.textContent = m ? '🔇' : '🔊'; } }, G.muted() ? '🔇' : '🔊');
   const wrap = el('div', null, el('div', { class: 'pbar game' }, quit,
     el('div', { class: 'spacer ftitle' }, el('b', null, Gm.title || ''), el('div', { class: 'small muted' }, `Frage ${Math.min(Gm.answered.size + 1, Gm.n)} von ${Gm.n}`)), sound));
@@ -1368,10 +1477,18 @@ function viewPractice() {
   add(card, helper);
   const ready = G.onQuestion(S, ctx);
   // answering waits for the VS screen, the entrance and the last answer's moves: it opens when the coin's time starts
+  // 2.7 run look: the card and its buttons are hidden while the hero runs (Gm.hides), and the practice time starts at
+  // the arrival (the run's seconds go to S.moveSecs, the session's fight.moveSecs)
   const focusLater = () => { const f = card.querySelector('input,textarea'); if (f && f.isConnected && !f.disabled && !isField(document.activeElement)) focusField(f); };
+  const run = Gm.show === 'run';
   if (Gm.waits) {
     card.inert = ctx.footer.inert = true; card.classList.add('wait');
-    ready.then(() => { card.inert = ctx.footer.inert = false; card.classList.remove('wait'); focusLater(); });
+    if (Gm.hides) { card.classList.add('runwait'); ctx.footer.classList.add('runwait'); }
+    ready.then(() => {
+      card.inert = ctx.footer.inert = false; card.classList.remove('wait', 'runwait'); ctx.footer.classList.remove('runwait');
+      if (run && S && S.game === Gm) { const t = Date.now(); S.moveSecs = (S.moveSecs || 0) + (t - S.itemStart) / 1000; S.itemStart = t; }
+      focusLater();
+    });
   } else setTimeout(focusLater, 60);
   return wrap;
 }
@@ -1442,6 +1559,8 @@ function onDone(ctx, result, info) {
   // too slow: the coin's clock ran out on this question (no clock: the coin was won before, or no fight: in time)
   const cn = S.game && S.game.coin, slow = !!(cn && cn.key === entry.key && cn.slow), calm = !!(S.game && S.game.calm);
   ctx.wasOpen = !Q.doneRec(cur.prog.items[entry.key]); // 2.6 stickers: open before this answer (G.onAnswer passes it on)
+  // 2.7 Goldsplitter: the answer before was right but too slow (at most one slow piece in a row, G.onAnswer)
+  const r0 = cur.prog.items[entry.key]; ctx.slowOpen = !!(r0 && r0.last === 'right' && !r0.nt && !Q.doneRec(r0));
   applyResult(entry, result, info.answer, info.fehler, noStep, slow, calm);
   // 2.4: checked (the next Test-Check takes other questions first); today's check is used from its first answer on
   if (S.mode === 'check') { entry.rec.ck = Date.now(); (cur.prog.tcheck || (cur.prog.tcheck = {}))[S.arg] = dayStr(); }
@@ -1914,7 +2033,8 @@ function viewSummary() {
   const toIsland = () => { S = null; if (packsOf(Gm.subj).length) go('subject', Gm.subj); else go('home'); };
   // not won: the same fight again; a fight asks only its questions still open (2.3), so the button says how many
   const again = done || mode === 'check' ? null : fightPlan(mode, arg), nAgain = again ? new Set(again.queue.map(q => q.key)).size : 0;
-  const nx = done || S.mode === 'check' ? nextStep(Gm) : { label: nAgain ? `⚔️ Nochmal (${nAgain} ${nAgain === 1 ? 'Frage' : 'Fragen'})` : '⚔️ Nochmal kämpfen', fn: () => startSession(mode, arg) };
+  const ra = !!(again && again.spec && again.spec.show === 'run'), nq = `${nAgain} ${nAgain === 1 ? 'Frage' : 'Fragen'}`; // 2.7: the run look's labels
+  const nx = done || S.mode === 'check' ? nextStep(Gm) : { label: ra ? (nAgain ? `🏃 Nochmal (${nq})` : '🏃 Nochmal laufen') : nAgain ? `⚔️ Nochmal (${nq})` : '⚔️ Nochmal kämpfen', fn: () => startSession(mode, arg) };
   if (nx) add(box, el('button', { class: 'btn-pri btn-big', onclick: nx.fn }, nx.label), el('p'));
   add(box, el('button', { class: 'btn-big', onclick: toQuest || toIsland }, toQuest ? 'Zur Quest' : 'Zur Insel'));
   return box;
@@ -1925,7 +2045,8 @@ function nextStep(Gm) {
     const fd = Q.find(Gm.pid, Gm.qid);
     if (fd) {
       const st = Q.questState(fd.pack, fd.q), f = st.fights.find(x => !x.won);
-      if (f) return { label: '⚔️ Nächster Kampf: ' + f.title, fn: () => startSession('fight', [Gm.pid, Gm.qid, f.id].join('#')) };
+      const runs = lookFor({ kind: 'fight', pid: Gm.pid, subj: subjectOf(fd.pack) }) === 'run'; // 2.7: that start's look
+      if (f) return { label: (runs ? '🏃 Nächster Lauf: ' : '⚔️ Nächster Kampf: ') + f.title, fn: () => startSession('fight', [Gm.pid, Gm.qid, f.id].join('#')) };
       if (st.bossOpen && !st.bossWon) return { label: '👑 Auf zum Endgegner!', fn: () => startSession('boss', Gm.pid + '#' + Gm.qid) };
       if (st.perfect) { // times tables: the next coin still open today (not the fight just played)
         const cf = st.fights.find(x => x.coins && !(Gm.kind === 'fight' && x.id === Gm.fid));
@@ -2053,8 +2174,8 @@ function pointsWeek(off) {
   const at = pts.srcAt || Infinity; // when counting started for this child (markSplit, gs or the first point)
   const since = at > ws.getTime() && at < end ? (d => ` (counted since ${d.getDate()}.${d.getMonth() + 1}.)`)(new Date(at)) : '';
   if (!w) return at < end ? '0 points' + since : 'not counted yet';
-  const o = Object.keys(w).filter(x => !['coin', 'boss', 'badge'].includes(x)).reduce((a, x) => a + w[x], 0);
-  return [`coins ${w.coin || 0}`, `bosses ${w.boss || 0}`, `stickers ${w.badge || 0}`, o ? `other ${o}` : null].filter(Boolean).join(' · ') + since;
+  const o = Object.keys(w).filter(x => !['coin', 'boss', 'badge', 'piece'].includes(x)).reduce((a, x) => a + w[x], 0);
+  return [`coins ${w.coin || 0}`, `bosses ${w.boss || 0}`, `stickers ${w.badge || 0}`, w.piece ? `Goldsplitter ${w.piece}` : null, o ? `other ${o}` : null].filter(Boolean).join(' · ') + since; // 2.7: Goldsplitter only above 0
 }
 /** a child's tab: packs and tests, activity, topics and mistakes by subject, flags, fight settings, points, report */
 function parentKidTab(box) {
@@ -2149,13 +2270,53 @@ function parentKidTab(box) {
       }
       return out;
     } }));
+  // 2.7: the run look and Goldsplitter (per child; "absent" = the default: Goldsplitter on, "3 von 8")
+  const gsOn = !!G.gsplitOn(), GSC = Object.assign({ SET: 8, ON: true, LABEL: 'von' }, typeof G.GS === 'object' ? G.GS : null);
+  const rIsl = runIslandOf(), rLoaded = typeof RN !== 'undefined';
+  const rSub = !rLoaded ? null : st.showLock === true ? 'Run look locked' : rIsl.subj ? `Run island: ${rIsl.subj} (${{ parent: 'picked by you', child: 'picked by the child', auto: 'automatic' }[rIsl.how]})` : 'No run island';
+  add(box, foldCard({ key: 'par:run', pic: tileEl('🏃'), title: 'Run look and Goldsplitter', sub: [rSub, `Goldsplitter ${gsOn ? 'on' : 'off'}`].filter(Boolean).join(' · '),
+    body: () => {
+      const out = [];
+      // the run part: which island, the lock, what the child can do now, and the pace of runs against fights
+      out.push(el('p', { class: 'small muted' }, 'Lauf is a new look for the same fights: the hero runs about 5 seconds to each bad guy (about 1 minute more per fight), and the question appears when he arrives. Coins, chests, stars and the 70 % rule are the same as in a fight. It is on one island only. From 3 days before a dated test on that island it goes back to fights until the test is over. Running time does not count as practice time.'));
+      if (!rLoaded) out.push(el('p', { class: 'small', style: 'color:var(--bad)' }, 'The run look did not load (run.js is missing): fights only. Upload index.html and run.js again.'));
+      else {
+        const auto = runIslandOf(true), why = auto.how === 'child' ? 'picked by the child' : 'most questions without typing';
+        const isl = subjects().filter(runPacks); // not an island with times tables only (it never runs)
+        out.push(el('p', { class: 'small' }, 'Run island'),
+          el('select', { onchange: e => { if (e.target.value) Object.assign(st, { showIsl: e.target.value }); else delete st.showIsl; saveProg(); toast('Saved'); go('parent'); } },
+            el('option', { value: '', selected: rIsl.how !== 'parent' }, auto.subj ? `Automatic (${auto.subj}: ${why})` : 'Automatic (none yet)'),
+            isl.map(sj => el('option', { value: sj, selected: rIsl.how === 'parent' && rIsl.subj === sj }, sj))),
+          el('label', { class: 'row check' }, el('input', { type: 'checkbox', checked: st.showLock === true, onchange: e => {
+            if (e.target.checked) Object.assign(st, { showLock: true }); else delete st.showLock; saveProg(); toast('Saved'); go('parent');
+          } }), el('span', null, 'Lock: fights only (no run anywhere)')));
+        const rs = rIsl.subj ? runState(rIsl.subj) : null, dm = d => { const [, m, dd] = String(d).split('-'); return `${+dd}.${+m}.`; };
+        const now = st.showLock === true ? 'locked by you' : !rs ? 'no island has packs for the run yet'
+          : rs.why === 'test' ? `locked until after the test on ${dm(rs.until)}` : rs.why === 'nowin' ? `after the first won fight on ${rIsl.subj}`
+          : rs.show ? `the child can pick Lauf on ${rIsl.subj} (${rs.look === 'run' ? 'Lauf' : 'Kampf'} is picked)` : 'fights only';
+        out.push(el('p', { class: 'small' }, 'Now: ' + now));
+        if (rIsl.subj) out.push(el('p', { class: 'small' }, runPace(rIsl.subj).line));
+      }
+      const g = G.gs(), lab = st.gsLabel || GSC.LABEL;
+      out.push(el('label', { class: 'row check' }, el('input', { type: 'checkbox', checked: gsOn, onchange: e => {
+          // only a value that differs from the default is stored: unticking writes false, ticking deletes the key
+          if (e.target.checked === GSC.ON) delete st.gsplit; else Object.assign(st, { gsplit: e.target.checked });
+          saveProg(); toast('Saved'); go('parent'); // the card's sub line names the state
+        } }), el('span', null, 'Goldsplitter on')),
+        el('p', { class: 'small muted' }, `1 piece for every right answer to a new or still-open question, in every look. ${GSC.SET} pieces = 1 point. About +10 % points a week. Off: the 2.6 chests then take coins away with nothing back.`),
+        el('p', { class: 'small' }, 'Show pieces as'),
+        el('select', { onchange: e => { if (e.target.value === GSC.LABEL) delete st.gsLabel; else Object.assign(st, { gsLabel: e.target.value }); saveProg(); toast('Saved'); } },
+          [['von', `3 von ${GSC.SET} (simple)`], ['frac', `3/${GSC.SET} (fraction)`]].map(([v, l]) => el('option', { value: v, selected: lab === v }, l))),
+        el('p', { class: 'small' }, `Pieces now ${+g.pieces || 0} of ${GSC.SET} · all pieces ever ${+g.piecesTotal || 0}`));
+      return out;
+    } }));
   // coins and chore points
   const gm = G.gs(), open = G.pointsOpen(), cs = gm.coinStats;
   add(box, foldCard({ key: 'par:points', pic: tileEl('🪙'), title: 'Chore points and coins', sub: `${open} ${open === 1 ? 'point' : 'points'} not yet added · ${cs.got} coins won`,
     body: () => {
       const out = [el('p', null, el('b', { style: 'font-size:1.4rem' }, open + ' points'), ' not yet added'),
         open > 0 ? el('button', { class: 'btn-pri', onclick: () => { if (confirm(`Mark ${open} points as added in Home Assistant?`)) { gm.points.paid += open; saveProg(); go('parent'); } } }, `Mark ${open} as added`) : null,
-        el('p', { class: 'small muted' }, `1 coin = 1 point; a boss pays 10 once. Earned so far: ${gm.points.earned}, added: ${gm.points.paid}.`),
+        el('p', { class: 'small muted' }, `1 coin = 1 point; a boss pays 10 once. 8 Goldsplitter = 1 point (unless switched off). Earned so far: ${gm.points.earned}, added: ${gm.points.paid}.`),
         el('p', { class: 'small' }, 'This week: ' + pointsWeek(0)), el('p', { class: 'small muted' }, 'Last week: ' + pointsWeek(-1))];
       const logs = gm.points.log.slice(-8).reverse();
       if (logs.length) out.push(el('table', { class: 'mist' }, logs.map(l => { const d = new Date(l.at); return el('tr', null, el('td', null, `${d.getDate()}.${d.getMonth() + 1}. ${pad(d.getHours())}:${pad(d.getMinutes())}`), el('td', null, '+' + l.pts), el('td', null, l.why)); })));

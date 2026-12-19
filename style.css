@@ -451,3 +451,23 @@ details.subj .mist { margin-bottom: 8px; }
 .stk-pop { animation: stkpop .55s cubic-bezier(.2,1.6,.4,1); }
 @keyframes stkpop { from { transform: scale(.4) rotate(-8deg); opacity: 0; } 70% { transform: scale(1.06) rotate(2deg); opacity: 1; } to { transform: none; } }
 @media (prefers-reduced-motion: reduce) { .stk-pop { animation: none; } }
+/* 2.7 the run look "Lauf" (run.js): the card waits during a leg, hearts on the HUD, the slice coin in the bag row */
+.qcard.runwait, .footer .runwait { visibility: hidden; }
+.hearts { display: inline-flex; align-items: center; gap: 1px; line-height: 1; }
+.hearts > svg { width: 1em; height: 1em; display: block; flex: none; overflow: visible; } /* ">": not the inner svg of a part heart (it clips the red part) */
+.hearts b { font-size: .8em; margin-left: 2px; }
+.hud .hearts { display: flex; white-space: nowrap; margin-top: 3px; transform-origin: left center; }
+.hud .hearts > svg { width: 12px; height: 12px; } /* 5 hearts ≈ 68 px of the ≈ 77 px HUD side on a 360 px phone */
+.hud .hearts b { font-size: .72rem; font-weight: 800; color: #fff; text-shadow: 0 1px 2px #000; }
+html.kb .hud .hearts { margin-top: 0; }
+html.kb .hud .hearts > svg { width: 10px; height: 10px; }
+.hud .hearts.heal { animation: heartheal .6s ease-out; }
+@keyframes heartheal { 40% { transform: scale(1.25); filter: drop-shadow(0 0 4px #4cd964); } }
+.slices { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.slices svg { width: 1.25em; height: 1.25em; display: block; flex: none; }
+.tools .slices { margin-left: auto; min-height: 34px; padding: 2px 10px 2px 6px; background: #fff6d6; border: 2px solid #f0c75e; border-radius: 17px; font-size: .85rem; font-weight: 700; color: #8a5a00; }
+.tools .slices svg { width: 22px; height: 22px; }
+.tools { flex-wrap: wrap; row-gap: 4px; } /* a full bag row (power-up pill too): the slice coin moves to its own line, still on the right */
+@media (prefers-reduced-motion: reduce) { .hud .hearts.heal { animation: none; } }
+.ptabs.look { margin: 4px 0 10px; } /* the quest-page switch "⚔️ Kampf | 🏃 Lauf" */
+.lookline { margin: 4px 0 10px; } /* the test-lock line that replaces the switch */
