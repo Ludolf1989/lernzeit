@@ -203,6 +203,40 @@ const G = (() => {
     return list[Math.min(rank, list.length) - 1] || list[0];
   }
 
+  /** 2.8 Lauf: a hero who can run and jump (both animations in the graphics file) */
+  const canRun = id => { const f = fighter(id), an = f && f.anims, has = k => !!(an && an[k] && an[k].frames && an[k].frames.length); return has('run') && has('jump'); };
+  /** the Lauf heroes of an island in rank order: { id, rank, open } (open: unlocked by the island's coins) */
+  function runHeroes(subj) {
+    const list = roster('hero'), rank = Q.heroRank(gs().coins[subj] || 0);
+    return list.map((id, i) => ({ id, rank: i + 1, open: i < rank })).filter(x => canRun(x.id));
+  }
+  /** the hero of a Lauf: the child's last pick there if still possible, else the fight hero if he can run, else the
+      highest unlocked runner; without runners (no graphics) the fight hero */
+  function runHeroFor(subj) {
+    const hs = runHeroes(subj).filter(x => x.open); if (!hs.length) return heroFor(subj);
+    const g = gs(), pick = g.runHero && typeof g.runHero === 'object' ? g.runHero[subj] : null, fh = heroFor(subj);
+    if (pick && hs.some(x => x.id === pick)) return pick;
+    if (hs.some(x => x.id === fh)) return fh;
+    return hs[hs.length - 1].id;
+  }
+  /** before a Lauf: "who runs today?" (only heroes with run and jump; locked ones grey). One tap starts. Fewer than two
+      unlocked runners: no question, go() at once */
+  function runHeroPicker(subj, go) {
+    const hs = runHeroes(subj);
+    if (hs.filter(x => x.open).length < 2) { go(); return; }
+    const g = gs(), coins = g.coins[subj] || 0, cur0 = runHeroFor(subj);
+    const box = el('div', null, el('h2', null, '🏃 Wer läuft heute?'), el('p', { class: 'small muted' }, 'Hier laufen nur Helden, die rennen und springen können.'));
+    const grid = el('div', { class: 'heroes' });
+    for (const x of hs) {
+      const s = portraitSrc(x.id) || faceSrc(x.id), pic = s ? el('img', { src: s, alt: '' }) : el('div', { class: 'emo' }, '🦸');
+      add(grid, el('button', { class: 'hero-card' + (x.id === cur0 ? ' sel' : '') + (x.open ? '' : ' locked'), disabled: !x.open,
+        onclick: () => { const r = g.runHero && typeof g.runHero === 'object' && !Array.isArray(g.runHero) ? g.runHero : (g.runHero = {}); r[subj] = x.id; saveProg(); closeModal(); go(); } },
+        pic, el('b', null, x.open ? nameOf(x.id) : `Held ${x.rank}`), el('span', { class: 'small muted' }, x.open ? `Rang ${x.rank}` : `🔒 noch ${Q.heroCost(x.rank) - coins} 🪙`)));
+    }
+    add(box, grid);
+    modal(box);
+  }
+
   /** 2.6: one item for the bag, of a kind that still has room (weights heal 40, time 35, throw 25); null = all full */
   function pickLoot(g) {
     const ks = Object.keys(LOOT).filter(k => (g.bag[k] || 0) < BAG_MAX); if (!ks.length) return null;
@@ -265,7 +299,7 @@ const G = (() => {
       heroU: sz.heroMax, foeU: sz.foeMax, hp: 100, foeHp: 100, answered: new Set(), score: 0, okKeys: new Set(),
       dizzy: false, ko: false, won: false, ended: false, escaped: false, calm: false, kosHere: 0, power, throws: 0, row: 0, bestRow: 0,
       coins: { got: 0, slow: 0, lost: 0 }, chests: { got: 0, slow: 0, lost: 0, full: 0 }, dent: 1, drops: [], moveI: 0, start: Sx.queue.map(q => Object.assign({}, q)),
-      hero: heroFor(spec.subj), intro: true, showEnd: 0, booked: false,
+      hero: spec.show === 'run' ? runHeroFor(spec.subj) : heroFor(spec.subj), intro: true, showEnd: 0, booked: false, // 2.8: the Lauf's own pick
     });
     // a pack with coins: "fight": no coin per question; all n right in time = 1 coin, once per fight and day
     const pk = cur.packs[spec.pid];
@@ -326,12 +360,16 @@ const G = (() => {
     // 2.7 the run look: the course (run.js) draws the stage and the hearts replace the hero's bar. If run.js fails
     // here, this stage stays a Kampf (showOf), the fight goes on
     let course = null, hearts = null;
+    const box = el('div', { class: 'stage v2' + (Gm.kind === 'boss' ? ' boss' : '') });
     if (Gm.show === 'run' && typeof RN !== 'undefined') {
-      try { course = RN.course({ seed: Q.hash([Gm.pid || Gm.subj, Gm.qid, Gm.fid, Gm.kosHere].join('#')), subj: Gm.subj, kind: Gm.kind, sound: k => sfx(k === 'pick' ? 'piece' : 'hop') }); } catch (e) { warnShow(e); course = null; }
+      const seed = Q.hash([Gm.pid || Gm.subj, Gm.qid, Gm.fid, Gm.kosHere].join('#'));
+      // 2.8: the platformer (plat.js) when it is there; the 2.7 course otherwise
+      if (typeof PF !== 'undefined') try { course = PF.course({ seed, subj: Gm.subj, kind: Gm.kind, host: box, sound: k => sfx(PLAT_SFX[k] || null), float: (t, x, y, c) => ST.float(t, x, y, c, true),
+        tiles: (world() && world().tiles) || null, src: wsrc }); } catch (e) { warnShow(e); course = null; }
+      if (!course) try { course = RN.course({ seed, subj: Gm.subj, kind: Gm.kind, sound: k => sfx(k === 'pick' ? 'piece' : 'hop') }); } catch (e) { warnShow(e); course = null; }
       if (course) try { hearts = RN.hearts(null, Gm.heroU, Gm.heroMax, U); } catch (e) { warnShow(e); hearts = null; }
     }
     if (Gm.show === 'run' && !course) Gm.show = 'arena'; // no course (run.js missing or broken): this fight is a Kampf, and its records say so
-    const box = el('div', { class: 'stage v2' + (Gm.kind === 'boss' ? ' boss' : '') });
     const heroBar = bar('me', Gm.hp), foeBar = bar('foe', Gm.foeHp); // with hearts the bar stays as a node off screen
     const coinT = el('div', { class: 'coint' }, '🪙');
     const bag = el('div', { class: 'tools' });
@@ -358,6 +396,18 @@ const G = (() => {
     const id = list.length > 1 || (list.length === 1 && list[0] !== Gm.foe) ? pick(list) : pick(FALLBACK.bad.map((x, i) => `emo-bad-${i}`));
     return Object.assign(lookOf(id), { sz: 0.85 });
   }
+  /** 2.8 Lauf: the bad guy of stretch i: the roster without the named bad guy, in an order from the fight's seed,
+      preferring those who can walk (they fetch the coin). 10 questions = 10 different bad guys (the last is the named one) */
+  function minionAt(Gm, i) {
+    let list = roster('bad').filter(id => id !== Gm.foe);
+    if (!list.length) list = FALLBACK.bad.map((x, k) => `emo-bad-${k}`).filter(id => id !== Gm.foe);
+    const walks = id => { const an = (fighter(id) || {}).anims; return !!(an && ((an.walk && an.walk.frames && an.walk.frames.length) || (an.run && an.run.frames && an.run.frames.length))); };
+    const pref = list.filter(walks), use = pref.length >= 5 ? pref : list;
+    const seed = [Gm.pid || Gm.subj, Gm.qid, Gm.fid, 'gang'].join('#');
+    const order = use.slice().sort((a, b) => (Q.hash(seed + a) - Q.hash(seed + b)) || (a < b ? -1 : 1));
+    return lookOf(order[i % order.length]);
+  }
+  const PLAT_SFX = { hop: 'hop', slide: 'hop', dive: 'hop', stomp: 'hit', splash: 'lost', bridge: 'loot', gem: 'piece', coin: 'coin', chest: 'loot', piece: 'piece', loot: 'loot' };
   function say(text, cls, ms = 1300) {
     if (!stg) return;
     const b = stg.banner; b.textContent = text; b.className = 'banner show ' + (cls || '');
@@ -447,7 +497,7 @@ const G = (() => {
     let ready; const readyP = new Promise(r => { ready = r; });
     if (run) { // 2.7 the run look: the card hides during the leg (app.js) and opens at the arrival
       Gm.hides = SH.hides(v, ctx); Gm.waits = true;
-      setTimeout(() => beginRun(v, SH, ctx, cn, () => { ready(); drawBag(Sx); if (!Gm.open) return; if (study) { SH.study(v); return; } if (coin && cn && cn.open) SH.drop(v, cn); startTimer(Sx, my); }), 0);
+      setTimeout(() => beginRun(v, SH, ctx, cn, () => { ready(); drawBag(Sx); if (SH.bonus) SH.bonus(v, cn); if (!Gm.open) return; if (study) { SH.study(v); return; } if (coin && cn && cn.open) SH.drop(v, cn); startTimer(Sx, my); }), 0);
       return readyP;
     }
     Gm.hides = false;
@@ -580,6 +630,19 @@ const G = (() => {
     if (coinHow === 'lost' && !scenes.some(s => s.who === 'foe' && !s.skip)) { sfx('lost'); await ST.coinTake(foe); if (live()) ST.moveTo(foe, foe.home, 600, 'walk').then(() => live() && ST.play(foe, 'idle', { loop: true })); }
     return true;
   }
+  /** 2.8 Lauf: the bad guy turns, walks back to the coin behind him, takes it and comes back to his spot */
+  async function fetchCoin(v, foe) {
+    const sc = v.sc, live = v.live;
+    if (!sc || !sc.coin || sc.coin.state === 'fly' || !foe || foe.down) return;
+    foe.dir = 1;
+    await ST.moveTo(foe, sc.coin.x - 0.03, 250 + Math.abs(sc.coin.x - foe.x) * 2600, 'walk');
+    if (!live()) return;
+    await ST.coinTake(foe, false);
+    if (!live()) return;
+    foe.dir = -1;
+    await ST.moveTo(foe, foe.home, 650, 'walk');
+    if (live() && !foe.down) ST.play(foe, foe.dizzy ? 'dizzy' : 'idle', { loop: true });
+  }
   const SHOWS = {
     /** Kampf: the 2.6.1 show, unchanged (the same stage calls, timers and random draws in the same order) */
     arena: {
@@ -695,6 +758,97 @@ const G = (() => {
         if (h) { h.classList.remove('heal'); void h.offsetWidth; h.classList.add('heal'); }
       },
     },
+    /* the platformer show (2.8, Lauf v2; notes/platformer-2026-12-19/spec.md). plat.js (PF) draws the world and runs
+       the child's stretch; the duel is the run show's. The coin lies behind the bad guy: right = it stays on the path for
+       the next stretch (the rules booked it already), wrong or too slow = he turns, fetches it and comes back. A boss
+       keeps the Kampf coin between the two. hides, heal, meteor, hide and study are the run show's and the arena's */
+    plat: {
+      /** the VS screen; the first bad guy's picture is decoded meanwhile */
+      async intro(v) {
+        if (v.Gm.kind !== 'boss') try { const m = minionAt(v.Gm, 0), im = m.url && typeof ST.image === 'function' ? ST.image(m.url) : null; if (im && im.decode) im.decode().catch(() => {}); } catch (e) { /* only a preload */ }
+        await vsScreen(v.Sx);
+      },
+      /** one stretch to the next bad guy: a different one for every question, the named bad guy at the gate (the last
+          question; a boss from the start and only once) */
+      async approach(v, ctx) {
+        const { Sx, Gm } = v, course = stg && stg.course;
+        if (!course) return null;
+        const h0 = ST.scene() && ST.scene().hero;
+        if (Gm.calm && h0 && h0.down) { h0.down = false; ST.play(h0, 'idle', { loop: true }); }
+        if (ctx.study) { course.sign('📖'); return null; }
+        if (Gm.kind === 'boss' && course.legs > 0) { course.sign(null); return null; }
+        const gate = Gm.kind === 'boss' || Sx.i >= Sx.queue.length - 1;
+        const foe = gate ? Object.assign(lookOf(Gm.foe), { boss: Gm.kind === 'boss', guard: true }) : minionAt(Gm, course.legs);
+        if (Gm.calm && !Gm.calmSaid) { Gm.calmSaid = true; say('Die Bande schläft – lauf in Ruhe weiter.', 'info', 2000); }
+        Gm.showTok = (Gm.showTok || 0) + 1; // an older show stops at its next await
+        return course.approach({ gate, foe, calm: !!Gm.calm, dizzy: gate && !!Gm.dizzy });
+      },
+      /** the run's bonus (taken once at every arrival): the seconds still on the run clock come on top of the coin's or
+          the chest's time. Not on the Test-Check's clock (it checks the real test pace), not without a prize */
+      bonus(v, cn) {
+        const c = stg && stg.course, b = c && typeof c.bonus === 'function' ? c.bonus() : 0;
+        if (!(b > 0) || !cn || !cn.open || cn.clock || cn.started || !v.Gm.open) return;
+        cn.T += b * 1000;
+        stg.coinT.textContent = (cn.chest ? '🎁 ' : '🪙 ') + fmtS(cn.T - cn.used);
+        ST.float('+' + b + ' s Bonuszeit!', 0.5, 0.5, '#ffe066', true); // mid-stage: it rises by 0.18 and must stay clear of the coin pill
+      },
+      /** the prize appears behind the bad guy (a boss: between the two, as in Kampf) */
+      drop(v, cn) {
+        const sc = v.sc, c = stg && stg.course, mid = sc ? (sc.hero.home + sc.foe.home) / 2 : 0.5;
+        ST.coinDrop(() => 1 - cn.used / cn.T, cn.chest ? 'chest' : 'coin', v.Gm.kind === 'boss' || !c ? mid : c.lootX()); sfx('coin');
+      },
+      /** time up: he turns, walks back for the coin and comes back for the fight */
+      slow(v, c) {
+        const { Gm, sc, my } = v;
+        say(c.chest ? 'Zeit um – er holt sich die Truhe!' : 'Zeit um – er holt sich die Münze!', 'warn', 1800); sfx('lost');
+        if (!sc || !sc.foe) return;
+        if (Gm.kind !== 'boss') { fetchCoin(v, sc.foe); return; }
+        ST.coinTake(sc.foe).then(() => { if (stg && stg.gen === my && sc.foe && !sc.foe.down) ST.moveTo(sc.foe, sc.foe.home, 700, 'walk').then(() => ST.play(sc.foe, sc.foe.dizzy ? 'dizzy' : 'idle', { loop: true })); });
+      },
+      /** the answer's show: wrong = he fetches the coin first; the shared duel; right = the coin stays on the path; the
+          pieces and loot land behind him; then smoke, running off, or at the gate the K.O., the open gate and the walk in */
+      async answer(v, p) {
+        const { Sx, Gm, sc } = v, { out, drop, gsplit, scenes, result } = p;
+        const tok = Gm.showTok = (Gm.showTok || 0) + 1, live = () => v.live() && Gm.showTok === tok;
+        const course = stg && stg.course, hero = sc && sc.hero, foe = sc && sc.foe, guard = !!(foe && foe.guard), boss = Gm.kind === 'boss';
+        const heroF = fighter(Gm.hero), foeF = (foe && foe.f) || null;
+        const o = { rnd: RN.prng(((course ? course.seed : 0) ^ Gm.moveI) >>> 0), live, hero, foe, heroF, foeF, heroMoves: ST.moves(heroF), foeMoves: ST.moves(foeF),
+          pctHud: !guard, heartText: true, hearts: true };
+        const keep = !boss && p.coinHow === 'got', fetch = !boss && p.coinHow === 'lost';
+        await stageReady();
+        if (!sc || !course || !live()) return;
+        if (fetch) { sfx('lost'); await fetchCoin(Object.assign({}, v, { live }), foe); if (!live()) return; }
+        if (!(await duel(v, keep || fetch ? Object.assign({}, p, { coinHow: null }) : p, o)) || !live()) return;
+        if (out.heroKo) {
+          say('K.O.!', 'ko', 4000); sfx('ko'); await ST.ko(hero);
+          await new Promise(r => setTimeout(r, 1600)); if (!live()) return;
+          say('Was du geschafft hast, bleibt geschafft.', 'info', 3000); return;
+        }
+        if (Gm.dizzy && !Gm.dizzyShown) { Gm.dizzyShown = true; say(nameOf(Gm.foe) + ' zittert! Bonusrunde: Münzen sammeln!', 'loot', 2600); sfx('win'); if (guard) ST.dizzy(foe, true); }
+        if (keep) course.keep({ chest: !!p.chest, label: p.chest ? (p.chestK ? '+1 ' + LOOT[p.chestK].name : null) : '+1 🪙', img: p.chest && p.chestK ? lootImg(p.chestK) : null });
+        if (gsplit) course.drop('piece', { label: gsplit.coin ? '+1 Goldsplitter · +1 Punkt' : '+1 Goldsplitter' });
+        if (drop) {
+          if (boss) { const img = lootImg(drop); if (img) ST.effect(img, 0.5, 0.45, 0.32, 900); ST.float('+1 ' + LOOT[drop].name, 0.5, 0.35, '#b2f2bb'); sfx('loot'); }
+          else course.drop('loot', { url: lootImg(drop), emoji: LOOT[drop].icon, label: '+1 ' + LOOT[drop].name });
+          if (Gm.row % 3 === 0) say('3 in Folge – Beute!', 'loot', 1400);
+          drawBag(Sx);
+        }
+        const exit = (q, ms) => capV(Promise.resolve(q).catch(warnShow), ms + 4000, () => live() && !layerOff()); // a broken layer moves nothing: no wait
+        if (guard) {
+          if (out.won) {
+            foe.dizzy = false; await ST.ko(foe); if (!live()) return;
+            say(boss ? 'ENDGEGNER BESIEGT!' : 'GEWONNEN! Das Tor geht auf!', 'loot', 3000); sfx('win'); ST.cheer(hero);
+            await exit(course.openGate(), 900); if (!live()) return;
+            await exit(course.finale(), 3000);
+          } else if (Gm.escaped) { say('Knapp! Er ist entkommen …', 'warn', 2600); await ST.flee(foe); }
+        } else if (!Gm.calm) {
+          const last = scenes.filter(s => !s.skip).pop();
+          if (last && last.who === 'hero') await exit(course.poof(foe), 700); else if (last) await exit(course.runOff(foe, result === 'partial'), 1400);
+        }
+      },
+      /** the run show's estimate + fetching the coin + the walk into the gate */
+      estimate: p => SHOWS.run.estimate(p) + (p.coinHow === 'lost' ? 1600 : 0) + (p.out.won ? 2600 : 0),
+    },
   };
   /** 2.7: true when p settles; false after ms of VISIBLE time or when live() turns false. Hidden time does not count; a
       blocked page (a confirm dialog) counts at most 250 ms per step (spec fact 8). setTimeout steps, no interval */
@@ -725,7 +879,8 @@ const G = (() => {
       if (!v.live()) return;
       const own = Gm.leg && Gm.leg.gen === my && Gm.leg.i === Sx.i && Gm.leg.key === ctx.entry.key;
       if (!own) { Gm.legOn = true; drawBag(Sx); Gm.leg = { gen: my, i: Sx.i, key: ctx.entry.key, p: SH.approach(v, ctx).catch(warnShow) }; }
-      const ok = await capV(Gm.leg.p, 7500, () => v.live() && !layerOff()); // a redraw during the leg waits for the same leg; a broken run layer never moves it
+      const plat = !!(stg && stg.course && stg.course.plat); // 2.8: the child runs the stretch (plat.js ends it at 20 s); this cap is only a net
+      const ok = await capV(Gm.leg.p, plat ? 35000 : 7500, () => v.live() && !layerOff()); // a redraw during the leg waits for the same leg; a broken run layer never moves it
       if (!ok && v.live()) stg.course.arrive(); // stuck, or a very slow phone: the arrival state first
     } catch (e) { warnShow(e); }
     if (!v.live() || Gm.coin !== cn) return; // gone, or a newer onQuestion owns the card and the clock
@@ -734,7 +889,7 @@ const G = (() => {
   }
   /* run show end */
   /** the show of this fight's look: the run look only with run.js loaded and its course built for this stage */
-  const showOf = Gm => (Gm.show === 'run' && typeof RN !== 'undefined' && (!stg || !!stg.course)) ? Object.assign({}, SHOWS.arena, SHOWS.run) : SHOWS.arena;
+  const showOf = Gm => (Gm.show === 'run' && typeof RN !== 'undefined' && (!stg || !!stg.course)) ? Object.assign({}, SHOWS.arena, SHOWS.run, stg && stg.course && stg.course.plat ? SHOWS.plat : null) : SHOWS.arena;
 
   /** the answer: health, coin and loot change at once (and are saved), then the show plays.
       info.parts.list (cloze): one scene per gap. Returns { heroKo, won, ended } */
@@ -1086,6 +1241,7 @@ const G = (() => {
   return {
     loadAssets, installAssets, removeAssets, hasAssets: () => !!(A && Object.keys(A.m).length), assetParts: () => (A ? Object.keys(A.m) : []), assetInfo: p => A && A.m[p],
     gs, setup, restart, stage, onQuestion, onAnswer, stopTick, pauseCoin, leave, book, use, koActions, heroPicker, heroFor, unlockModal, summaryBlock,
+    runHeroes, runHeroFor, runHeroPicker, // 2.8 Lauf heroes
     pointsOpen, addPoints, sfx, muted, emit, on: f => listeners.push(f), islandList, lootImg, faceSrc, portraitSrc, nameOf, emojiOf, roster, sceneIds,
     helperIds, helperBtn, helperModal, migrateDays, settle, fighter, LOOT, BAG_MAX, PARTS, dev,
     gsplitOn, pieceLabel, GS: { SET: GS_SET, WHY: GS_WHY, ON: GS_ON, LABEL: GS_LABEL }, // 2.7 Goldsplitter (app.js parent card, badges.js)

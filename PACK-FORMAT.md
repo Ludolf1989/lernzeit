@@ -171,7 +171,7 @@ A pack already on the phone that is so broken that no screen could use it is set
 ```
 
 ## Graphics files (`lernzeit-assets-2`)
-Optional, for the fights. Three files, imported with *Import pack* like a pack, stored once per device for all profiles (Cache Storage), not per profile: `lernzeit-grafik-1-helden.json` (heroes and helpers), `-2-gegner.json` (bad guys and bosses), `-3-welt.json` (scenes, islands, VS backgrounds, loot). Each part works alone; a missing part means emoji fighters or colour backgrounds. A new version of a part replaces the old one only when all its images are stored (a failed or interrupted import keeps the old one). The version-1 file (`lernzeit-assets-1`) is not used any more.
+Optional, for the fights. Three files, imported with *Import pack* like a pack, stored once per device for all profiles (Cache Storage), not per profile: `lernzeit-grafik-1-helden.json` (heroes and helpers), `-2-gegner.json` (bad guys and bosses), `-3-welt.json` (scenes, islands, VS backgrounds, loot, since 2.8 the platformer's tiles). Each part works alone; a missing part means emoji fighters or colour backgrounds. A new version of a part replaces the old one only when all its images are stored (a failed or interrupted import keeps the old one). The version-1 file (`lernzeit-assets-1`) is not used any more.
 
 | Field | Meaning |
 |---|---|
@@ -184,6 +184,7 @@ Optional, for the fights. Three files, imported with *Import pack* like a pack, 
 | `islands` (welt) | `[{ "id", "src", "w", "h" }]`: pictures for the subject islands. |
 | `vs` (welt) | List of image paths: backgrounds of the VS screen before a fight. |
 | `loot` (welt) | `{ "heal", "time", "throw", "pokal" }`: image paths for the potions, the throwable and the weekly cup. |
+| `tiles` (welt, since 2.8) | `{ "grass"|"sand"|"ice"|"castle": { "atlas", "cell", "cells": [names], "decor": { "tree"|"bush"|"flowers"|"rock": [{ "src", "h" }] } } }`: the platformer's tile looks. `atlas` is one row of `cell`-pixel squares (default 128) named by `cells` in order: the code's tile names (`fillA`, `top`, `topL`, `edgeL`, `slabM`, `su1`, `crate`, `plank`, …), optional `underL`/`underM`/`underR` (hung under platforms) and `gemA`/`gemB`. A name the atlas lacks is drawn by the code; `h` is the decor height in tiles. Each island has a fixed look (Deutsch and Sachkunde grass, Mathe ice, Englisch and Einmaleins sand, Latein castle). Older apps ignore the field. |
 | `files` | `{ "<path>": "<base64>" }`: the images (WebP, PNG or JPEG). |
 
 Stock images in such a file usually come with a licence for personal use only: keep the files private, like the packs.

@@ -1,6 +1,6 @@
 /* Lernzeit – practice what school asks for. Personal use, no tracking, data stays on the device. */
 'use strict';
-const VERSION = '2.7.0';
+const VERSION = '2.8.0';
 
 /* ------------------------------------------------------------------ helpers */
 const $ = (s, r = document) => r.querySelector(s);
@@ -685,10 +685,15 @@ function shuffleLight(list) { // keep priority roughly, avoid same type twice in
 function startSession(mode, arg) {
   const plan = fightPlan(mode, arg);
   if (!plan || !plan.queue.length) { toast({ check: 'Der Test-Check ist heute schon geschafft.', mistakes: 'Keine offenen Fehler – super!', fehlerart: 'Dazu gibt es gerade nichts zu üben.', boss: 'Der Endgegner wartet, bis alle Kämpfe gewonnen sind.' }[mode] || 'Hier gibt es gerade nichts zu kämpfen.'); return; }
-  G.leave();
-  S = { mode, arg, queue: plan.queue, i: 0, start: Date.now(), right: 0, wrong: 0, partial: 0, wrongKeys: [], slowKeys: [], calmKeys: [], secs: 0 };
-  G.setup(S, plan.spec);
-  go('practice');
+  const begin = () => {
+    G.leave();
+    S = { mode, arg, queue: plan.queue, i: 0, start: Date.now(), right: 0, wrong: 0, partial: 0, wrongKeys: [], slowKeys: [], calmKeys: [], secs: 0 };
+    G.setup(S, plan.spec);
+    go('practice');
+  };
+  // 2.8 Lauf: "who runs today?" first (only heroes with run and jump); a Kampf starts at once. From the end screen
+  // (next run, the boss, once more) the same hero runs on: the child picked when entering
+  if (plan.spec.show === 'run' && view !== 'summary' && typeof G.runHeroPicker === 'function') G.runHeroPicker(plan.spec.subj, begin); else begin();
 }
 function addSeconds(sec) {
   const d = dayStr(); cur.prog.days[d] = (cur.prog.days[d] || 0) + sec; S.secs += sec;
@@ -2278,9 +2283,10 @@ function parentKidTab(box) {
     body: () => {
       const out = [];
       // the run part: which island, the lock, what the child can do now, and the pace of runs against fights
-      out.push(el('p', { class: 'small muted' }, 'Lauf is a new look for the same fights: the hero runs about 5 seconds to each bad guy (about 1 minute more per fight), and the question appears when he arrives. Coins, chests, stars and the 70 % rule are the same as in a fight. It is on one island only. From 3 days before a dated test on that island it goes back to fights until the test is over. Running time does not count as practice time.'));
+      out.push(el('p', { class: 'small muted' }, 'Lauf is a new look for the same fights: between two questions the child runs, jumps and slides through a short stretch to the next bad guy (at most 20 seconds, a good run about 10; about 2 minutes more per fight of 10 questions), and the question appears when the hero arrives. The seconds left on the run clock come on top of that question\'s coin time. Coins, chests, stars and the 70 % rule are the same as in a fight; a coin never depends on jumping (it lies on the path). It is on one island only. From 3 days before a dated test on that island it goes back to fights until the test is over. Running time does not count as practice time.'));
       if (!rLoaded) out.push(el('p', { class: 'small', style: 'color:var(--bad)' }, 'The run look did not load (run.js is missing): fights only. Upload index.html and run.js again.'));
       else {
+        if (typeof PF === 'undefined') out.push(el('p', { class: 'small', style: 'color:var(--bad)' }, 'The platformer did not load (plat.js is missing): the hero runs the old short way by himself. Upload index.html and plat.js again.'));
         const auto = runIslandOf(true), why = auto.how === 'child' ? 'picked by the child' : 'most questions without typing';
         const isl = subjects().filter(runPacks); // not an island with times tables only (it never runs)
         out.push(el('p', { class: 'small' }, 'Run island'),

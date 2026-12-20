@@ -68,6 +68,7 @@ function startTestRun() {
   sandbox = new Map();
   const g0 = G.dev; if (g0) { g0.drop = null; g0.chest = false; }
   devGate(null); // 2.7: the landmark override starts empty
+  if (typeof PF !== 'undefined') { PF.dev.auto = false; PF.dev.look = null; } // 2.8: autoplay off, the island's own tile look
   // the real parent PIN stays: a test run must not open the parent page or the import without it
   let pin = null; try { pin = (JSON.parse(localStorage.getItem('lz.meta') || 'null') || {}).pin || null; } catch (e) { /* none */ }
   meta = { profiles: [{ id: DEV_PID, name: 'Testheld', emoji: '🧪', avatar: null }], active: DEV_PID, pin };
@@ -86,6 +87,7 @@ function endTestRun(then) {
   sandbox = null; devLogOn = false; devLines.length = 0;
   if (G.dev) { G.dev.drop = null; G.dev.chest = false; }
   devGate(null);
+  if (typeof PF !== 'undefined') { PF.dev.auto = false; PF.dev.look = null; } // 2.8: autoplay and the look override never outlive the test run
   meta = store.get('lz.meta', null) || { profiles: [], active: null, pin: null };
   cur = null;
   devHud();
@@ -167,6 +169,9 @@ function devPanel(subj) {
     el('button', { class: 'btn-sm', onclick: () => { const st = cur.prog.settings; if (st.gsplit === false) delete st.gsplit; g.pieces = 7; g.piecesTotal = Math.max(+g.piecesTotal || 0, 7);
       redo('Goldsplitter 7 of 8: the next right answer to an open question makes a whole point'); } }, '✨ Goldsplitter: 7 of 8'),
     rn ? el('button', { class: 'btn-sm', onclick: () => redo('Gate of the next run: ' + devGate('next')) }, '🗼 Gate: next') : null,
+    typeof PF !== 'undefined' ? el('button', { class: 'btn-sm', onclick: () => { const L = PF.LOOKS, k = L.indexOf(PF.dev.look); PF.dev.look = L[(k + 1) % L.length];
+      redo('Tiles of the next run: ' + PF.dev.look + (!(G.assetInfo && G.assetInfo('welt') && G.assetInfo('welt').tiles) ? ' (the installed world graphics have no tiles yet: code-drawn)' : '')); } }, PF.dev && PF.dev.look ? '🧱 Tiles: ' + PF.dev.look : '🧱 Tiles: next') : null,
+    typeof PF !== 'undefined' ? el('button', { class: 'btn-sm', onclick: () => { PF.dev.auto = !PF.dev.auto; redo(PF.dev.auto ? 'Autoplay on: the hero runs the stretches by himself (test runs only)' : 'Autoplay off'); } }, PF.dev && PF.dev.auto ? '🤖 Autoplay ✓' : '🤖 Autoplay') : null,
     el('button', { class: 'btn-sm', onclick: () => startTestRun() }, '↺ Start again'),
     el('button', { class: 'btn-sm btn-danger', onclick: () => endTestRun() }, 'End test run'));
   const state = `Coins here ${g.coins[subj] || 0} · points open ${G.pointsOpen()} · bag 🧪${bag.heal || 0} ⏳${bag.time || 0} ☄️${bag.throw || 0} · fights won in a row ${g.winRow || 0}${g.power ? ' · ⚡ power-up ready' : ''} · K.O.s ${g.kos || 0}`
@@ -182,7 +187,7 @@ function devPanel(subj) {
     'The test pack has a test in 2 days: after 5 of its questions are right in time, the 📝 Test-Check shows. Answer some questions wrong to see rematches (↻) and “Meine Fehler besiegen”.',
     'Stickers are always on in a test run. Rows count only answers to questions still open; any wrong answer breaks the row, a half-right one keeps it. Flawless, Close Call, Payback and Comeback Kid come at the end of a fight. Gold and legend stickers open a modal after the summary.',
     // 2.7
-    'Lauf (the run look) is the same fight with the same rules: the hero runs a 5 s leg to each bad guy, and the card with the coin clock appears when he arrives (the 5 s are not thinking time and not practice time). One island per child; here “🏃 Lauf here”.',
+    'Lauf (2.8, the platformer) is the same fight with the same rules: the child runs, jumps (▲), slides or stomps (▼) through a stretch to each bad guy (laptop: → and Space; there is no way back). The run clock shows at most 20 s: a good run takes about 10 s, a middle one 15 s; the seconds left come on top of the coin or chest time of that question. At 0 the hero is whisked to the bad guy without a bonus. The card with the coin clock appears when the hero reaches him; the coin lies behind him and is picked up on the next stretch (it is booked at the answer). A fall into the water puts the hero back; the third fall into the same pit lays a bridge. Running time is not practice time. One island per child; here “🏃 Lauf here”, and “🤖 Autoplay” runs the stretches for checks.',
     'Goldsplitter: 1 piece for every right answer to a new or still-open question, in time or too slow (but at most one slow piece in a row per question); none in calm mode, the Test-Check or times tables. 8 pieces = 1 point.',
     'From 3 days before a dated test on the run island it is fights only until the day after the test. The test pack here has its test in 2 days: “📅 Test in 10 days” moves it.',
   ];

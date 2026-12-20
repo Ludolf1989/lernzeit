@@ -7,7 +7,7 @@
 const ST = (() => {
   const now = () => performance.now();
   const reduce = () => window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let cv = null, cx = null, raf = 0, W = 0, Hh = 0, dpr = 1, ro = null;
+  let cv = null, cx = null, raf = 0, W = 0, Hh = 0, dpr = 1, ro = null, lastT = null;
   let sc = null;      // the scene on the canvas
   let gen = 0;        // counts scenes: a move of an old scene never touches a new one
   const imgCache = new Map();
@@ -53,11 +53,17 @@ const ST = (() => {
       hero: actor(o.hero, 'hero'), foe: actor(o.foe, 'foe', o.boss), fx: [], shakeT: 0, shakeA: 0, coin: null,
       layer: o.layer || null,
     };
+    lastT = null;
     const size = () => {
       if (!cv) return;
       const r = cv.getBoundingClientRect(); dpr = Math.min(2.5, window.devicePixelRatio || 1);
       W = Math.max(1, r.width); Hh = Math.max(1, r.height);
-      cv.width = Math.round(W * dpr); cv.height = Math.round(Hh * dpr);
+      const w = Math.round(W * dpr), h = Math.round(Hh * dpr);
+      if (cv.width === w && cv.height === h) return; // setting the size always wipes the canvas
+      cv.width = w; cv.height = h;
+      // 2.8: the resize comes after this frame was drawn but before it is shown: paint it again at once
+      // (same time, so the run layer moves nothing), or every frame of the stage's grow shows an empty box
+      if (sc && lastT != null && !document.hidden) paint(lastT);
     };
     size();
     if ('ResizeObserver' in window) { ro = new ResizeObserver(size); ro.observe(cv); }
@@ -179,7 +185,10 @@ const ST = (() => {
   function loop() {
     raf = requestAnimationFrame(loop);
     if (!cv || !sc || document.hidden) return;
-    const t = now();
+    paint(now());
+  }
+  function paint(t) {
+    lastT = t;
     cx.setTransform(dpr, 0, 0, dpr, 0, 0);
     let ox = 0, oy = 0;
     if (t < sc.shakeT) { ox = (Math.random() - 0.5) * 2 * sc.shakeA; oy = (Math.random() - 0.5) * sc.shakeA; }
@@ -232,12 +241,12 @@ const ST = (() => {
     const fr = ready(a.atlas) ? frameOf(a, t) : null;
     if (fr) {
       const s = D / a.f.h, [fx, fy, fw, fh, ax, ay] = fr;
-      cx.save(); cx.translate(X, G); cx.scale(a.dir, 1);
+      cx.save(); cx.translate(X, G); cx.scale(a.dir, a.sqY || 1); // 2.8: sqY squashes him (a slide without its own frames)
       cx.drawImage(a.atlas, fx, fy, fw, fh, -ax * s, -ay * s, fw * s, fh * s);
       if (a.flash > t) { cx.globalCompositeOperation = 'source-atop'; }
       cx.restore();
       if (a.flash > t) { // white flash on a hit: draw again, brightened
-        cx.save(); cx.translate(X, G); cx.scale(a.dir, 1); cx.globalAlpha = 0.55 * a.alpha; cx.filter = 'brightness(2.2)';
+        cx.save(); cx.translate(X, G); cx.scale(a.dir, a.sqY || 1); cx.globalAlpha = 0.55 * a.alpha; cx.filter = 'brightness(2.2)';
         cx.drawImage(a.atlas, fx, fy, fw, fh, -ax * s, -ay * s, fw * s, fh * s); cx.restore();
       }
     } else {
@@ -247,7 +256,7 @@ const ST = (() => {
         : sc.layer && a.anim === 'run' ? -Math.abs(Math.sin(t / 85)) * D * 0.04
         : sc.layer && a.anim === 'walk' ? -Math.abs(Math.sin(t / 130)) * D * 0.03 : 0;
       const tilt = a.down ? Math.PI / 2 * -a.dir : /attack|special|jump/.test(a.anim) ? 0.25 * a.dir : a.anim === 'hurt' ? -0.25 * a.dir : 0;
-      cx.rotate(tilt); cx.scale(-a.dir, 1); // emoji look left by default
+      cx.rotate(tilt); cx.scale(-a.dir, a.sqY || 1); // emoji look left by default
       cx.font = `${Math.round(D * 0.8)}px system-ui, "Noto Color Emoji", sans-serif`; cx.textAlign = 'center'; cx.textBaseline = 'bottom';
       cx.fillText(a.emoji, 0, bob);
       cx.restore();
@@ -491,5 +500,6 @@ const ST = (() => {
     coinDrop, coinTake, coinHide, spark, float, bubble, effect, shake, projectile, wait,
     scene: () => sc, gen: () => gen, bodyOf, headOf, animOf,
     setFoe, image, // 2.7: the run look (run.js and game.js)
+    paint: { coin: (x, y, r, spin) => coinShape(x, y, r, spin), chest: (x, y, r, open, t) => chestShape(x, y, r, open, t) }, // 2.8: the platformer's pickups
   };
 })();

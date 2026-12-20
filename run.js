@@ -749,6 +749,7 @@ const RN = (() => {
 
   const api = {
     course, hearts, slices, leg, check, landmarkOf, colourOf, hash, prng,
+    paint: { landmark: (v, kind, bx, by, open) => P.landmark(v, kind, bx, by, open), sign: (v, text, x, h) => P.sign(v, text, x, h) }, // 2.8: the platformer's gate and signpost
     dev: { landmark: null }, // developer override of the landmark (dev.js resets it)
     test: { parts: P, planOf, posAt, arcY, apexK, MARKS, tick: (c, t, W, Hh, sc) => INNER.get(c).tick(t, W, Hh, sc), peek: c => INNER.get(c).peek(), kept: c => INNER.get(c).kept },
   };
