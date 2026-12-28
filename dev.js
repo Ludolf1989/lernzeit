@@ -69,6 +69,8 @@ function startTestRun() {
   const g0 = G.dev; if (g0) { g0.drop = null; g0.chest = false; }
   devGate(null); // 2.7: the landmark override starts empty
   if (typeof PF !== 'undefined') { PF.dev.auto = false; PF.dev.look = null; } // 2.8: autoplay off, the island's own tile look
+  if (typeof RM !== 'undefined') { RM.dev.auto = false; RM.dev.look = null; } // 2.9: the same for Schatzräume
+  if (typeof QM !== 'undefined') QM.forget(); // 2.9: the quest maps in memory are the last run's
   // the real parent PIN stays: a test run must not open the parent page or the import without it
   let pin = null; try { pin = (JSON.parse(localStorage.getItem('lz.meta') || 'null') || {}).pin || null; } catch (e) { /* none */ }
   meta = { profiles: [{ id: DEV_PID, name: 'Testheld', emoji: '🧪', avatar: null }], active: DEV_PID, pin };
@@ -88,6 +90,8 @@ function endTestRun(then) {
   if (G.dev) { G.dev.drop = null; G.dev.chest = false; }
   devGate(null);
   if (typeof PF !== 'undefined') { PF.dev.auto = false; PF.dev.look = null; } // 2.8: autoplay and the look override never outlive the test run
+  if (typeof RM !== 'undefined') { RM.dev.auto = false; RM.dev.look = null; }
+  if (typeof QM !== 'undefined') QM.forget();
   meta = store.get('lz.meta', null) || { profiles: [], active: null, pin: null };
   cur = null;
   devHud();
@@ -162,6 +166,9 @@ function devPanel(subj) {
     // 2.7 the run look (spec 7): Lauf on this island, the test date, a Goldsplitter set one short, the landmark at the gate
     rn ? el('button', { class: 'btn-sm', onclick: () => { const st = cur.prog.settings, sh = st.show && typeof st.show === 'object' && !Array.isArray(st.show) ? st.show : {};
       st.showIsl = DOOM; st.show = Object.assign({}, sh, { [DOOM]: 'run' }); redo(far ? 'Lauf on this island: the quests start runs' : 'Lauf on this island (the test in 2 days still locks it: "📅 Test in 10 days")'); } }, '🏃 Lauf here') : null,
+    rn && typeof RM !== 'undefined' ? el('button', { class: 'btn-sm', onclick: () => { const st = cur.prog.settings, sh = st.show && typeof st.show === 'object' && !Array.isArray(st.show) ? st.show : {};
+      st.showIsl = DOOM; st.show = Object.assign({}, sh, { [DOOM]: 'room' }); redo(far ? 'Schatzräume on this island: the quests start dark rooms' : 'Schatzräume on this island (the test in 2 days still locks it: "📅 Test in 10 days")'); } }, '🏰 Rooms here') : null,
+    typeof QM !== 'undefined' ? el('button', { class: 'btn-sm', onclick: () => { delete cur.prog.qmaps; QM.forget(); redo('Quest maps reset: every map is dark again, no door found'); } }, '🗺️ Dark maps again') : null,
     el('button', { class: 'btn-sm', onclick: () => {
       if (far) { delete cur.prog.exams[DEV_TEST]; redo('The test is in 2 days again: fights only on this island'); return; }
       const d = new Date(); d.setDate(d.getDate() + 10); cur.prog.exams[DEV_TEST] = dayStr(d); redo('The test is in 10 days now: no lock');
@@ -170,8 +177,10 @@ function devPanel(subj) {
       redo('Goldsplitter 7 of 8: the next right answer to an open question makes a whole point'); } }, '✨ Goldsplitter: 7 of 8'),
     rn ? el('button', { class: 'btn-sm', onclick: () => redo('Gate of the next run: ' + devGate('next')) }, '🗼 Gate: next') : null,
     typeof PF !== 'undefined' ? el('button', { class: 'btn-sm', onclick: () => { const L = PF.LOOKS, k = L.indexOf(PF.dev.look); PF.dev.look = L[(k + 1) % L.length];
-      redo('Tiles of the next run: ' + PF.dev.look + (!(G.assetInfo && G.assetInfo('welt') && G.assetInfo('welt').tiles) ? ' (the installed world graphics have no tiles yet: code-drawn)' : '')); } }, PF.dev && PF.dev.look ? '🧱 Tiles: ' + PF.dev.look : '🧱 Tiles: next') : null,
-    typeof PF !== 'undefined' ? el('button', { class: 'btn-sm', onclick: () => { PF.dev.auto = !PF.dev.auto; redo(PF.dev.auto ? 'Autoplay on: the hero runs the stretches by himself (test runs only)' : 'Autoplay off'); } }, PF.dev && PF.dev.auto ? '🤖 Autoplay ✓' : '🤖 Autoplay') : null,
+      if (typeof RM !== 'undefined' && RM.LOOKS.includes(PF.dev.look)) RM.dev.look = PF.dev.look; // 2.9: the rooms and the quest map too
+      const wi = G.assetInfo && G.assetInfo('welt');
+      redo('Tiles of the next run and rooms: ' + PF.dev.look + (!(wi && wi.tiles) ? ' (the installed world graphics have no tiles yet: code-drawn)' : !(wi && wi.rooms) ? ' (no room pictures in the installed world graphics: rooms code-drawn)' : '')); } }, PF.dev && PF.dev.look ? '🧱 Tiles: ' + PF.dev.look : '🧱 Tiles: next') : null,
+    typeof PF !== 'undefined' ? el('button', { class: 'btn-sm', onclick: () => { PF.dev.auto = !PF.dev.auto; if (typeof RM !== 'undefined') RM.dev.auto = PF.dev.auto; redo(PF.dev.auto ? 'Autoplay on: the hero runs the stretches and walks the rooms by himself (test runs only)' : 'Autoplay off'); } }, PF.dev && PF.dev.auto ? '🤖 Autoplay ✓' : '🤖 Autoplay') : null,
     el('button', { class: 'btn-sm', onclick: () => startTestRun() }, '↺ Start again'),
     el('button', { class: 'btn-sm btn-danger', onclick: () => endTestRun() }, 'End test run'));
   const state = `Coins here ${g.coins[subj] || 0} · points open ${G.pointsOpen()} · bag 🧪${bag.heal || 0} ⏳${bag.time || 0} ☄️${bag.throw || 0} · fights won in a row ${g.winRow || 0}${g.power ? ' · ⚡ power-up ready' : ''} · K.O.s ${g.kos || 0}`
@@ -188,6 +197,7 @@ function devPanel(subj) {
     'Stickers are always on in a test run. Rows count only answers to questions still open; any wrong answer breaks the row, a half-right one keeps it. Flawless, Close Call, Payback and Comeback Kid come at the end of a fight. Gold and legend stickers open a modal after the summary.',
     // 2.7
     'Lauf (2.8, the platformer) is the same fight with the same rules: the child runs, jumps (▲), slides or stomps (▼) through a stretch to each bad guy (laptop: → and Space; there is no way back). The run clock shows at most 20 s: a good run takes about 10 s, a middle one 15 s; the seconds left come on top of the coin or chest time of that question. At 0 the hero is whisked to the bad guy without a bonus. The card with the coin clock appears when the hero reaches him; the coin lies behind him and is picked up on the next stretch (it is booked at the answer). A fall into the water puts the hero back; the third fall into the same pit lays a bridge. Running time is not practice time. One island per child; here “🏃 Lauf here”, and “🤖 Autoplay” runs the stretches for checks.',
+    'Schatzräume (2.9) is the same fight in a dark dungeon seen from above: one bad guy per room (the start room is empty), the named bad guy behind bars that open for the last question. The child steers with the round pad (laptop: arrow keys or WASD); a torch lights about 3 tiles, a room lights up when the hero steps in, and what he saw stays dimmer. A bad guy glints through the dark from 6 tiles. Walking into one starts his question on the duel floor. The same 20 s clock and bonus as Lauf; at 0 the hero is brought to the nearest bad guy. Here “🏰 Rooms here”; “🤖 Autoplay” walks to the nearest bad guy. The quest page is a dark map then: one door per fight (the 📖 sign beside it opens the rule sheet), the boss gate opens when every fight is won; only found doors show in the list. “🗺️ Dark maps again” forgets what was explored.',
     'Goldsplitter: 1 piece for every right answer to a new or still-open question, in time or too slow (but at most one slow piece in a row per question); none in calm mode, the Test-Check or times tables. 8 pieces = 1 point.',
     'From 3 days before a dated test on the run island it is fights only until the day after the test. The test pack here has its test in 2 days: “📅 Test in 10 days” moves it.',
   ];

@@ -1,6 +1,6 @@
 /* Lernzeit – practice what school asks for. Personal use, no tracking, data stays on the device. */
 'use strict';
-const VERSION = '2.8.0';
+const VERSION = '2.10.0';
 
 /* ------------------------------------------------------------------ helpers */
 const $ = (s, r = document) => r.querySelector(s);
@@ -182,13 +182,19 @@ function meaningVariants(m) {
   }
   return res;
 }
-function markMeanings(input, meanings, mode) {
+/** o.lang: the answers' language ('en': "to" in front may be there or not for a verb meaning, "a", "an", "the" for others);
+    o.article 'half' (2.10, German answers): a noun without its article is half right, a wrong article is wrong */
+function markMeanings(input, meanings, mode, o = {}) {
+  const en = o.lang === 'en', half = o.article === 'half' && !en;
+  // English answers: "to" may be left out or added only where the meaning is a verb ("be" = "to be"), a/an/the only
+  // where it is not ("the year" = "year"); "to can" for "can" stays wrong
+  const bare = (p, v) => { if (!en) return [p, v]; const re = /^\s*to\s+/i.test(v) ? /^\s*to\s+/i : /^\s*(?:a|an|the)\s+/i; return [p.replace(re, ''), v.replace(re, '')]; };
   const parts = input.split(/[,;/]/).map(s => s.trim()).filter(Boolean);
   const vars = meanings.map(meaningVariants);
-  const matched = new Set(), wrongParts = [], notes = new Set(), articles = [];
+  const matched = new Set(), wrongParts = [], notes = new Set(), articles = [], artWrong = [];
   const find = p => {
     for (let i = 0; i < vars.length; i++) for (const v of vars[i]) {
-      const c = compare(p, v.text, { lang: 'de' });
+      const c = compare(...bare(p, v.text), { lang: en ? 'en' : 'de' });
       if (c.ok) return { i, notes: c.notes, article: v.noArticle ? v.full : null };
     }
     return null;
@@ -210,11 +216,16 @@ function markMeanings(input, meanings, mode) {
     const hs = sub.length > 1 ? sub.map(find) : [];
     if (hs.length && hs.every(Boolean)) hs.forEach(take); else wrongParts.push(p);
   }
-  if (articles.length) notes.add('article');
+  // "die Vogel" for "der Vogel" (packs with "article": "half"): the word is right, the article is not (a wrong article stays wrong);
+  // not "die Vögel" for "der Vogel": a slip in the umlaut there is the plural, not the article
+  const artParts = [];
+  if (half) for (const p of wrongParts) { const a = p.match(/^(der|die|das|den|dem|des)\s+(.+)$/i), h = a && find(a[2]); if (h && h.article && !h.notes.includes('umlaut')) { artWrong.push(h.article); artParts.push(p); } }
+  if (articles.length && !half) notes.add('article');
   let result;
   if (mode === 'all') result = (matched.size === meanings.length && !wrongParts.length) ? 'right' : (matched.size && !wrongParts.length ? 'partial' : 'wrong');
   else result = (matched.size && !wrongParts.length) ? 'right' : 'wrong';
-  return { result, matched, wrongParts, notes: [...notes], articles };
+  if (half && articles.length && result === 'right') result = 'partial';
+  return { result, matched, wrongParts, notes: [...notes], articles, artWrong, artParts };
 }
 
 /* ------------------------------------------------------------------ packs */
@@ -316,6 +327,8 @@ function strictChecks(p, errs) {
   if (BAD_ID.has(p.id)) errs.push('"id" ist nicht erlaubt.');
   if (p.lang != null && !(isStr(p.lang) && /^[a-z]{2}$/.test(p.lang))) errs.push('"lang" muss ein Sprachkürzel sein, z. B. "de".');
   if (p.spelling != null && !['lenient', 'strict'].includes(p.spelling)) errs.push('"spelling" darf nur "lenient" oder "strict" sein.');
+  if (p.article != null && p.article !== 'half') errs.push('"article" darf nur "half" sein (Nomen ohne Artikel = halb richtig).');
+  if (p.meanings != null && p.meanings !== 'one') errs.push('"meanings" darf nur "one" sein (eine Bedeutung reicht immer).');
   if (p.math != null && typeof p.math !== 'boolean') errs.push('"math" muss true oder false sein.');
   if (p.equivalents != null && !(Array.isArray(p.equivalents) && p.equivalents.every(strList)))
     errs.push('"equivalents" muss eine Liste von Wortgruppen sein, z. B. [["Julia","Iulia"]].');
@@ -511,12 +524,16 @@ function weakest(pack, ids, n, skip) {
     .sort((a, b) => ((b.rec ? b.rec.wrong : 0) - (a.rec ? a.rec.wrong : 0)) || ((a.rec ? a.rec.box : 0) - (b.rec ? b.rec.box : 0))).slice(0, n).map(x => x.item.id);
 }
 /* ------------------------------------------------------------------ 2.7 the run look "Lauf": pilot island, switch, locks
-   settings.show = { subject: 'run' | 'arena' } (the kid switch), settings.showIsl (the parent's island), settings.showLock
-   (fights only). "Absent" is the default: Kampf everywhere until the child taps Lauf. Every read guards a missing or
+   settings.show = { subject: 'run' | 'room' | 'arena' } (the kid switch; 'room' = 2.9 Schatzräume), settings.roomTried
+   = { subject: 1 } (the child picked Schatzräume there once: no "Neu!" any more), settings.showIsl (the parent's
+   island), settings.showLock (fights only). "Absent" is the default: Kampf everywhere until the child taps Lauf. Every read guards a missing or
    broken value (a profile from before 2.7 has none of them). Nothing is cached: a few hundred items are counted. */
 const plainObj = o => !!o && typeof o === 'object' && !Array.isArray(o);
 const ownKey = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const showsOf = () => plainObj(cur.prog.settings.show) ? cur.prog.settings.show : {};
+/** 2.9: the child's pick on an island: 'run', 'room' (only with rooms.js) or 'arena' */
+const pickOf = (sh, subj) => { const v = ownKey(sh, subj) ? sh[subj] : null; return v === 'run' ? 'run' : v === 'room' && typeof RM !== 'undefined' ? 'room' : 'arena'; };
+const roomsOn = () => typeof RM !== 'undefined';
 /** a question with no text field (the phone's keyboard never opens): choice, kasus, order, numline "place" */
 const noTyping = item => ['choice', 'kasus', 'order'].includes(item.type) || (item.type === 'numline' && item.mode === 'place');
 /** the island with the most questions without typing (daily recaps, times tables and extra items not counted; ties:
@@ -557,7 +574,7 @@ function islandWon(subj) {
   const on = recs => Object.keys(recs || {}).some(k => { const r = recs[k], pk = cur.packs[k.slice(0, k.indexOf('#'))]; return !!(r && r.won && pk && subjectOf(pk) === subj); });
   return on(cur.prog.fights) || on(cur.prog.bosses);
 }
-/** the look for a fight on this island: { look: 'run'|'arena', show: the switch is shown, why: null|'off'|'lock'|'other'|'test'|'nowin',
+/** the look for a fight on this island: { look: 'run'|'room'|'arena', show: the switch is shown, why: null|'off'|'lock'|'other'|'test'|'nowin',
     until: the test date, seen: (test lock) the switch would show without it, so the kid sees the lock line instead } */
 function runState(subj) {
   const st = cur.prog.settings, kampf = why => ({ look: 'arena', show: false, why });
@@ -566,22 +583,34 @@ function runState(subj) {
   if (!subj || subj !== runIsland()) return kampf('other');
   const until = testLock(subj); if (until) return Object.assign(kampf('test'), { until, seen: devRun() || islandWon(subj) });
   if (!devRun() && !islandWon(subj)) return kampf('nowin'); // a developer test run shows it at once
-  const sh = showsOf();
-  return { look: ownKey(sh, subj) && sh[subj] === 'run' ? 'run' : 'arena', show: true, why: null };
+  return { look: pickOf(showsOf(), subj), show: true, why: null };
 }
-/** the kid switch "⚔️ Kampf | 🏃 Lauf" of an island. Tapping the side that is not selected stores it; the selected side
-    does nothing. "Neu!" until the child picked a side once on this island (no key for it in settings.show) */
+/** the kid switch "⚔️ Kampf | 🏃 Lauf | 🏰 Schatzräume" of an island. Tapping a side that is not selected stores it;
+    the selected side does nothing. "Neu!" on Lauf until the child picked a side once on this island (no key for it in
+    settings.show), on Schatzräume (2.9) until the child picked it once there (settings.roomTried) */
 function lookSwitch(subj) {
-  const sh = showsOf(), on = ownKey(sh, subj) && sh[subj] === 'run' ? 'run' : 'arena';
-  const pick = look => { if (look === on) return; cur.prog.settings.show = Object.assign({}, sh, { [subj]: look }); saveProg(); render(); };
+  const st = cur.prog.settings, sh = showsOf(), on = pickOf(sh, subj), tried = plainObj(st.roomTried) ? st.roomTried : {};
+  const pick = look => {
+    if (look === on) return;
+    st.show = Object.assign({}, sh, { [subj]: look });
+    if (look === 'room' && !ownKey(tried, subj)) st.roomTried = Object.assign({}, tried, { [subj]: 1 });
+    saveProg(); render();
+  };
+  const neu = () => [' ', el('span', { class: 'pill good neu' }, 'Neu!')]; // a new span per tab: one element cannot sit in two tabs
   const tab = (look, label, extra) => el('button', { class: 'ptab' + (look === on ? ' sel' : ''), role: 'tab', 'aria-selected': look === on ? 'true' : 'false', onclick: () => pick(look) }, label, extra);
-  return el('div', { class: 'ptabs look', role: 'tablist', 'aria-label': 'Kampf oder Lauf' },
-    tab('arena', '⚔️ Kampf'), tab('run', '🏃 Lauf', ownKey(sh, subj) ? null : [' ', el('span', { class: 'pill good' }, 'Neu!')]));
+  return el('div', { class: 'ptabs look', role: 'tablist', 'aria-label': roomsOn() ? 'Kampf, Lauf oder Schatzräume' : 'Kampf oder Lauf' },
+    tab('arena', '⚔️ Kampf'), tab('run', '🏃 Lauf', ownKey(sh, subj) ? null : neu()),
+    roomsOn() ? tab('room', '🏰 Schatzräume', on === 'room' || ownKey(tried, subj) ? null : neu()) : null);
 }
+/** 2.9: the words of a look: the fight button, "Nochmal", the next one */
+const LOOKW = { arena: { btn: '⚔️ Kampf', again: '⚔️ Nochmal kämpfen', next: '⚔️ Nächster Kampf: ', ic: '⚔️' },
+  run: { btn: '🏃 Lauf', again: '🏃 Nochmal laufen', next: '🏃 Nächster Lauf: ', ic: '🏃' },
+  room: { btn: '🏰 Schatzraum', again: '🏰 Nochmal erkunden', next: '🏰 Nächster Schatzraum: ', ic: '🏰' } };
+const lookW = look => LOOKW[look] || LOOKW.arena;
 /** the parent's pace line: the last 7 days on the run island, runs against fights (fight kinds only, no times tables,
     no Test-Check). Per minute = answers / minutes from start to end; per practice minute = answers / practice minutes */
 function runPace(subj, now) {
-  const t0 = (now || Date.now()) - 7 * DAY, out = { run: { k: 0, n: 0, ms: 0, secs: 0 }, arena: { k: 0, n: 0, ms: 0, secs: 0 } };
+  const t0 = (now || Date.now()) - 7 * DAY, out = { run: { k: 0, n: 0, ms: 0, secs: 0 }, room: { k: 0, n: 0, ms: 0, secs: 0 }, arena: { k: 0, n: 0, ms: 0, secs: 0 } };
   for (const s of cur.prog.sessions || []) {
     if (!s || !(s.at > t0) || !s.fight) continue;
     const arg = String(s.arg == null ? '' : s.arg);
@@ -590,12 +619,12 @@ function runPace(subj, now) {
     else if (s.mode === 'mistakes') sj = arg;
     else if (s.mode === 'fehlerart') sj = arg.split('|')[0];
     if (!sj || sj !== subj) continue;
-    const o = out[s.fight.show === 'run' ? 'run' : 'arena'];
+    const o = out[s.fight.show === 'run' ? 'run' : s.fight.show === 'room' ? 'room' : 'arena'];
     o.k++; o.n += s.n || 0; o.ms += Math.max(0, (s.end || s.at) - s.at); o.secs += s.secs || 0;
   }
   const r1 = x => (Math.round(x * 10) / 10).toFixed(1);
   const part = (o, one, many) => !o.k ? `no ${many}` : `${o.k} ${o.k === 1 ? one : many}: ${o.ms ? r1(o.n / (o.ms / 60000)) : '–'} answers per minute (${o.secs ? r1(o.n / (o.secs / 60)) : '–'} per practice minute)`;
-  out.line = `Last 7 days on ${subj}: ${part(out.run, 'run', 'runs')} · ${part(out.arena, 'fight', 'fights')}`;
+  out.line = `Last 7 days on ${subj}: ${part(out.run, 'run', 'runs')} · ${out.room.k || roomsOn() ? part(out.room, 'treasure room', 'treasure rooms') + ' · ' : ''}${part(out.arena, 'fight', 'fights')}`;
   return out;
 }
 /** a run is possible somewhere (Finish Line's avail): it does not change around test weeks */
@@ -605,7 +634,8 @@ function lookFor(spec) {
   try {
     const pk = spec.pid ? cur.packs[spec.pid] : null;
     if (spec.kind === 'check' || spec.timed || (pk && Q.perfectPack(pk))) return 'arena';
-    return runState(spec.subj).look === 'run' ? 'run' : 'arena';
+    const lk = runState(spec.subj).look;
+    return lk === 'run' || lk === 'room' ? lk : 'arena';
   } catch (e) { return 'arena'; } // the look never stops a fight
 }
 /** a fight's questions and look (spec.show, 2.7). fight | rematch | boss: arg "packId#questId#fightId"; mistakes: the
@@ -691,9 +721,9 @@ function startSession(mode, arg) {
     G.setup(S, plan.spec);
     go('practice');
   };
-  // 2.8 Lauf: "who runs today?" first (only heroes with run and jump); a Kampf starts at once. From the end screen
-  // (next run, the boss, once more) the same hero runs on: the child picked when entering
-  if (plan.spec.show === 'run' && view !== 'summary' && typeof G.runHeroPicker === 'function') G.runHeroPicker(plan.spec.subj, begin); else begin();
+  // 2.8 Lauf: "who runs today?" first (only heroes with run and jump; 2.9: also for Schatzräume); a Kampf starts at
+  // once. From the end screen (next run, the boss, once more) the same hero runs on: the child picked when entering
+  if ((plan.spec.show === 'run' || plan.spec.show === 'room') && view !== 'summary' && typeof G.runHeroPicker === 'function') G.runHeroPicker(plan.spec.subj, begin, plan.spec.show); else begin();
 }
 function addSeconds(sec) {
   const d = dayStr(); cur.prog.days[d] = (cur.prog.days[d] || 0) + sec; S.secs += sec;
@@ -706,7 +736,7 @@ function bookSession(full) {
   const Gm = S.game, res = Gm ? G.book(S) : null;
   cur.prog.sessions.push({ at: S.start, end: Date.now(), mode: S.mode, arg: S.arg != null ? String(S.arg).slice(0, 80) : undefined, full, n: S.right + S.wrong + S.partial, right: S.right, wrong: S.wrong, partial: S.partial, slow: (S.slowKeys || []).filter(k => !S.wrongKeys.includes(k)).length, size: Gm && Gm.kind === 'check' ? Gm.n : undefined, secs: Math.round(S.secs),
     fight: Gm ? Object.assign({ kind: Gm.kind, won: !!Gm.won, stars: res ? res.stars : 0, coins: Gm.coins, ko: Gm.kosHere + (Gm.ko ? 1 : 0) },
-      Gm.show === 'run' ? { show: 'run', moveSecs: Math.round(S.moveSecs || 0) } : null, // 2.7: only runs (VS, legs and show waits, not practice time)
+      Gm.show === 'run' || Gm.show === 'room' ? { show: Gm.show, moveSecs: Math.round(S.moveSecs || 0) } : null, // 2.7: only runs and (2.9) rooms (VS, walks and show waits, not practice time)
       Gm.pieces ? { pieces: Gm.pieces } : null) : undefined }); // 2.7: Goldsplitter of this fight, only when it gave some
   cur.prog.sessions = cur.prog.sessions.slice(-300);
   saveProg();
@@ -1338,45 +1368,95 @@ function viewQuest() {
   const sub = [isDaily(pack) ? '📅 ' + dayLabel(pack.daily.date) : null, pack.title !== q.title ? pack.title : null, ex && questInFocus(pack, q) ? `${ex.title} ${whenText(ex)}` : null].filter(Boolean).join(' · ');
   if (sub) add(box, el('p', { class: 'small muted' }, sub));
   // 2.7 the run look: the switch on the pilot island (never on times tables); a test lock shows one line instead
-  const rs = runState(subj), tt = Q.perfectPack(pack), runs = !tt && rs.look === 'run';
+  const rs = runState(subj), tt = Q.perfectPack(pack), look = tt ? 'arena' : rs.look;
   if (!tt && rs.show) add(box, lookSwitch(subj));
-  else if (!tt && rs.why === 'test' && rs.seen) add(box, el('p', { class: 'small muted lookline' }, 'Bis zum Test gibt es nur ⚔️ Kampf. Danach kannst du wieder 🏃 laufen.'));
-  // the next step at the top
-  // order: an unwon fight, the unbeaten boss; times tables (coins per fight): then a fight, then the boss whose coin is still open today
-  const fightBtn = f => add(box, primaryBtn(`${runs ? '🏃 Lauf' : '⚔️ Kampf'} ${st.fights.indexOf(f) + 1}: ${f.title}`, () => startSession('fight', [pid, qid, f.id].join('#'))));
-  const unwon = st.fights.find(f => !f.won), coinF = st.perfect ? st.fights.find(f => f.coins) : null;
-  const bossCoin = st.perfect && st.bossOpen && st.bossCoins > 0;
-  if (unwon) fightBtn(unwon);
-  else if (st.bossOpen && !st.bossWon) add(box, primaryBtn('👑 Auf zum Endgegner!', () => startSession('boss', pid + '#' + qid)));
-  else if (coinF) fightBtn(coinF);
-  else if (bossCoin) add(box, primaryBtn('👑 Endgegner: 🪙 1 bei 100 %', () => startSession('boss', pid + '#' + qid)));
-  else add(box, el('div', { class: 'card center' }, el('b', null, st.perfect ? '🏆 Heute alles geholt!' : '🏆 Quest geschafft!'), el('p', { class: 'small muted' }, st.perfect ? (st.hasBoss ? 'Morgen bringen jeder Kampf und der Endgegner wieder 1 🪙.' : 'Morgen bringt jeder Kampf wieder 1 🪙.') : 'Du kannst jeden Kampf nochmal spielen – für mehr Sterne und die Münzen und Truhen, die noch fehlen.')));
-  if (st.perfect) add(box, el('p', { class: 'small muted' }, `Hier gibt es die Münze pro Kampf: alle Fragen richtig und jede in der Zeit = 🪙 1. Jeden Tag neu.`));
-  const list = el('div', { class: 'card fights' });
-  st.fights.forEach((f, i) => {
-    // a merged fight has several topics: the first one with a rule sheet
-    const tid = (f.topics || [f.topic]).find(x => { const o = topicObj(x, pack); return o && o.sheet; }) || f.topic;
-    const foe = Q.foeFor(pack, q, i), t = topicObj(tid, pack);
-    const sheet = (t && t.sheet) || f.ids.some(id => { const it = pack.items.find(x => x.id === id); return it && it.type === 'vocab'; });
-    const start = () => startSession(f.back ? 'rematch' : 'fight', [pid, qid, f.id].join('#'));
-    add(list, el('div', { class: 'fight' + (f.won ? ' won' : '') + (f.back ? ' back' : '') },
-      el('span', { class: 'num' }, String(i + 1)), faceEl(foe),
-      el('div', { class: 'spacer', onclick: start }, el('b', null, f.title),
-        el('div', { class: 'small muted' }, f.won ? starsEl(f.stars) : null, f.won ? ' ' : null, [G.nameOf(foe), `${f.ids.length} ${f.ids.length === 1 ? 'Frage' : 'Fragen'}`, st.perfect ? (f.coins ? '🪙 1 bei 100 %' : '🪙 ✓ heute') : f.coins || f.chests ? prizeText(f.coins, f.chests) : '🪙 ✓', f.back ? `↻ ${f.open} offen` : f.lost && f.open ? `✗ ${f.open} offen` : null].filter(Boolean).join(' · '))),
-      sheet ? el('button', { class: 'btn-sm', 'aria-label': 'Merkblatt', onclick: () => showSheet(tid, pack) }, '📖') : null,
-      el('button', { class: 'btn-sm' + (f.won && !f.back ? '' : ' btn-pri'), 'aria-label': runs ? 'Laufen' : 'Kämpfen', onclick: start }, f.back ? '↻' : runs ? '🏃' : '⚔️')));
-  });
-  if (st.hasBoss) {
-    const boss = Q.bossFor(pack, q), br = Q.bossRec(pack, q.id) || {};
-    add(list, el('div', { class: 'fight boss' + (st.bossOpen ? '' : ' locked') + (br.won ? ' won' : '') },
-      el('span', { class: 'num' }, '👑'), faceEl(boss),
-      el('div', { class: 'spacer' }, el('b', null, 'Endgegner: ' + G.nameOf(boss)),
-        el('div', { class: 'small muted' }, st.bossOpen ? ['Extra-Fragen zum Weiterdenken', br.won ? null : '👑 +10 🪙 beim ersten Sieg', st.perfect ? (st.bossCoins ? '🪙 1 bei 100 %' : '🪙 ✓ heute') : br.won ? (st.bossCoins || st.bossChests ? prizeText(st.bossCoins, st.bossChests) : '🪙 ✓') : null].filter(Boolean).join(' · ')
-          : `🔒 Erst alle ${st.fights.length} ${st.fights.length === 1 ? 'Kampf' : 'Kämpfe'} gewinnen`, br.won ? el('div', null, starsEl(br.stars || 1)) : null)),
-      el('button', { class: 'btn-sm' + (st.bossOpen && (!br.won || bossCoin) ? ' btn-pri' : ''), disabled: !st.bossOpen, 'aria-label': 'Endgegner', onclick: () => startSession('boss', pid + '#' + qid) }, st.bossOpen ? '⚔️' : '🔒')));
-  }
-  add(box, list);
+  else if (!tt && rs.why === 'test' && rs.seen) add(box, el('p', { class: 'small muted lookline' }, pickOf(showsOf(), subj) === 'room' ? 'Bis zum Test gibt es nur ⚔️ Kampf. Danach kannst du wieder 🏰 Schatzräume erkunden.' : 'Bis zum Test gibt es nur ⚔️ Kampf. Danach kannst du wieder 🏃 laufen.'));
+  // 2.9 Schatzräume: the quest is a dark map above the list; the list shows only the doors found there (and every
+  // fight already played), the next-step button only a found door; no map (no canvas): everything as before
+  const qm = !tt && look === 'room' ? questMap(pack, q, st, subj, () => paint()) : null;
+  const kn = qm ? knownBy(qm.found, st.bossWon) : () => true;
+  const next = el('div'), list = el('div', { class: 'card fights' });
+  if (qm) add(box, qm.el);
+  add(box, next, list);
+  const paint = () => {
+    next.textContent = ''; list.textContent = '';
+    // the next step at the top
+    // order: an unwon fight, the unbeaten boss; times tables (coins per fight): then a fight, then the boss whose coin is still open today
+    const fightBtn = f => add(next, primaryBtn(`${lookW(look).btn} ${st.fights.indexOf(f) + 1}: ${f.title}`, () => startSession('fight', [pid, qid, f.id].join('#'))));
+    const seek = text => add(next, el('div', { class: 'card center seek' }, el('b', null, '🔦 ' + text), el('p', { class: 'small muted' }, 'Erkunde mit dem Steuerkreuz die dunkle Karte.')));
+    const unwon = st.fights.find(f => !f.won && kn(f)), hidden = st.fights.some(f => !f.won && !kn(f)), coinF = st.perfect ? st.fights.find(f => f.coins) : null;
+    const bossCoin = st.perfect && st.bossOpen && st.bossCoins > 0;
+    if (unwon) fightBtn(unwon);
+    else if (hidden) seek('Finde die nächste Tür im Dunkeln!');
+    else if (st.bossOpen && !st.bossWon) { if (kn('boss')) add(next, primaryBtn('👑 Auf zum Endgegner!', () => startSession('boss', pid + '#' + qid))); else seek('Finde das Tor des Endgegners!'); }
+    else if (coinF) fightBtn(coinF);
+    else if (bossCoin) add(next, primaryBtn('👑 Endgegner: 🪙 1 bei 100 %', () => startSession('boss', pid + '#' + qid)));
+    else add(next, el('div', { class: 'card center' }, el('b', null, st.perfect ? '🏆 Heute alles geholt!' : '🏆 Quest geschafft!'), el('p', { class: 'small muted' }, st.perfect ? (st.hasBoss ? 'Morgen bringen jeder Kampf und der Endgegner wieder 1 🪙.' : 'Morgen bringt jeder Kampf wieder 1 🪙.') : 'Du kannst jeden Kampf nochmal spielen – für mehr Sterne und die Münzen und Truhen, die noch fehlen.')));
+    if (st.perfect) add(next, el('p', { class: 'small muted' }, `Hier gibt es die Münze pro Kampf: alle Fragen richtig und jede in der Zeit = 🪙 1. Jeden Tag neu.`));
+    const unknown = (num, text, sub) => el('div', { class: 'fight unknown' + (num === '👑' ? ' boss locked' : '') }, el('span', { class: 'num' }, num), el('span', { class: 'face emo sm' }, '❓'),
+      el('div', { class: 'spacer' }, el('b', null, text), el('div', { class: 'small muted' }, sub)));
+    st.fights.forEach((f, i) => {
+      if (!kn(f)) { add(list, unknown(String(i + 1), 'Noch nicht entdeckt', 'Finde die Tür auf der Karte.')); return; }
+      // a merged fight has several topics: the first one with a rule sheet
+      const tid = sheetTid(f, pack), foe = Q.foeFor(pack, q, i);
+      const start = () => startSession(f.back ? 'rematch' : 'fight', [pid, qid, f.id].join('#'));
+      add(list, el('div', { class: 'fight' + (f.won ? ' won' : '') + (f.back ? ' back' : '') },
+        el('span', { class: 'num' }, String(i + 1)), faceEl(foe),
+        el('div', { class: 'spacer', onclick: start }, el('b', null, f.title),
+          el('div', { class: 'small muted' }, f.won ? starsEl(f.stars) : null, f.won ? ' ' : null, [G.nameOf(foe), `${f.ids.length} ${f.ids.length === 1 ? 'Frage' : 'Fragen'}`, st.perfect ? (f.coins ? '🪙 1 bei 100 %' : '🪙 ✓ heute') : f.coins || f.chests ? prizeText(f.coins, f.chests) : '🪙 ✓', f.back ? `↻ ${f.open} offen` : f.lost && f.open ? `✗ ${f.open} offen` : null].filter(Boolean).join(' · '))),
+        tid ? el('button', { class: 'btn-sm', 'aria-label': 'Merkblatt', onclick: () => showSheet(tid, pack) }, '📖') : null,
+        el('button', { class: 'btn-sm' + (f.won && !f.back ? '' : ' btn-pri'), 'aria-label': { run: 'Laufen', room: 'Erkunden' }[look] || 'Kämpfen', onclick: start }, f.back ? '↻' : lookW(look).ic)));
+    });
+    if (st.hasBoss && !kn('boss')) add(list, unknown('👑', 'Endgegner: noch nicht entdeckt', st.bossOpen ? 'Finde sein Tor auf der Karte.' : (st.fights.length === 1 ? '🔒 Erst den Kampf gewinnen' : `🔒 Erst alle ${st.fights.length} Kämpfe gewinnen`) + ` – und sein Tor finden`));
+    else if (st.hasBoss) {
+      const boss = Q.bossFor(pack, q), br = Q.bossRec(pack, q.id) || {};
+      add(list, el('div', { class: 'fight boss' + (st.bossOpen ? '' : ' locked') + (br.won ? ' won' : '') },
+        el('span', { class: 'num' }, '👑'), faceEl(boss),
+        el('div', { class: 'spacer' }, el('b', null, 'Endgegner: ' + G.nameOf(boss)),
+          el('div', { class: 'small muted' }, st.bossOpen ? ['Extra-Fragen zum Weiterdenken', br.won ? null : '👑 +10 🪙 beim ersten Sieg', st.perfect ? (st.bossCoins ? '🪙 1 bei 100 %' : '🪙 ✓ heute') : br.won ? (st.bossCoins || st.bossChests ? prizeText(st.bossCoins, st.bossChests) : '🪙 ✓') : null].filter(Boolean).join(' · ')
+            : st.fights.length === 1 ? '🔒 Erst den Kampf gewinnen' : `🔒 Erst alle ${st.fights.length} Kämpfe gewinnen`, br.won ? el('div', null, starsEl(br.stars || 1)) : null)),
+        el('button', { class: 'btn-sm' + (st.bossOpen && (!br.won || bossCoin) ? ' btn-pri' : ''), disabled: !st.bossOpen, 'aria-label': 'Endgegner', onclick: () => startSession('boss', pid + '#' + qid) }, st.bossOpen ? '⚔️' : '🔒')));
+    }
+  };
+  paint();
   return box;
+}
+/** a fight's rule sheet: the first of its topics with a sheet, or its topic when it has vocab (the word list); null: none */
+function sheetTid(f, pack) {
+  const tid = (f.topics || [f.topic]).find(x => { const o = topicObj(x, pack); return o && o.sheet; }) || f.topic, t = topicObj(tid, pack);
+  return (t && t.sheet) || f.ids.some(id => { const it = pack.items.find(x => x.id === id); return it && it.type === 'vocab'; }) ? tid : null;
+}
+/** 2.9: is a fight (or 'boss') known on the quest map? Found there, or already played (won, lost, back; the boss: won) */
+const knownBy = (found, bossWon) => x => x === 'boss' ? found.has('boss') || !!bossWon : found.has(String(x.id)) || !!(x.won || x.lost || x.back);
+/** 2.9: the same from what was saved (the summary's next step: no map on screen there); without the map all known */
+function knownOn(pack, q, look) {
+  if (look !== 'room' || typeof QM === 'undefined' || !QM.ok()) return () => true;
+  const m = plainObj(cur.prog.qmaps) && plainObj(cur.prog.qmaps[pack.id + '#' + q.id]) ? cur.prog.qmaps[pack.id + '#' + q.id] : null;
+  return knownBy(new Set(m && Array.isArray(m.found) ? m.found.map(String) : []), Q.questState(pack, q).bossWon);
+}
+/** 2.9 Schatzräume: the quest's dark map (qmap.js) with what this child explored there (prog.qmaps, one entry per
+    quest: { sig, seen, found, x, y, gate, at }); null without the map (no canvas): then every fight shows in the list */
+function questMap(pack, q, st, subj, onFound) {
+  if (typeof QM === 'undefined' || !QM.ok()) return null;
+  const qk = pack.id + '#' + q.id, maps = plainObj(cur.prog.qmaps) ? cur.prog.qmaps : (cur.prog.qmaps = {});
+  const look = id => (typeof G.look === 'function' && G.look(id)) || { emoji: G.emojiOf(id) };
+  const fights = st.fights.map((f, i) => ({ id: f.id, title: f.title, won: !!f.won, stars: f.stars || 0, back: !!f.back, sheet: !!sheetTid(f, pack), foe: look(Q.foeFor(pack, q, i)) }));
+  const br = st.hasBoss ? (Q.bossRec(pack, q.id) || {}) : null;
+  const rl = typeof G.roomLooks === 'function' ? G.roomLooks() : null; // the room pictures of the world file (else code stones)
+  try {
+    return QM.map({ key: cur.pid + '|' + qk, seed: Q.hash(qk + '#map'), subj, fights, rooms: rl && rl.rooms, src: rl && rl.src,
+      boss: st.hasBoss ? { open: !!st.bossOpen, won: !!br.won, need: st.fights.length, look: look(Q.bossFor(pack, q)) } : null,
+      hero: look(G.runHeroFor(subj)), saved: plainObj(maps[qk]) ? maps[qk] : null,
+      save: s => { maps[qk] = Object.assign({}, s, { at: Date.now() }); pruneMaps(maps); saveProg(); },
+      onFound, onSheet: id => { const f = st.fights.find(x => String(x.id) === id), tid = f && sheetTid(f, pack); if (tid) showSheet(tid, pack); },
+      onEnter: (what, id) => (what === 'boss' ? startSession('boss', qk) : startSession(what, qk + '#' + id)),
+      sound: k => G.sfx(k), busy: () => !$('#modal').classList.contains('hidden') });
+  } catch (e) { console.warn('quest map', e); return null; }
+}
+/** at most 80 quest maps per child: the oldest go (daily recaps bring a new quest every day) */
+function pruneMaps(maps) {
+  const ks = Object.keys(maps); if (ks.length <= 80) return;
+  ks.sort((a, b) => ((maps[a] || {}).at || 0) - ((maps[b] || {}).at || 0)).slice(0, ks.length - 80).forEach(k => delete maps[k]);
 }
 
 /* ------------------------------------------------------------------ view: my profile (picture, helper, heroes, goals, records) */
@@ -1459,7 +1539,7 @@ function viewPractice() {
   const q = S.queue[S.i], entry = entryByKey(q.key);
   if (!entry) { S.queue.splice(S.i, 1); return viewPractice(); }
   // leaving a fight that is decided (won, escaped, K.O.) needs no question
-  const quit = el('button', { class: 'btn-ghost', onclick: () => { if (Gm.ended || Gm.ko || confirm(S.mode !== 'check' ? (Gm.show === 'run' ? 'Lauf beenden? Er zählt dann als nicht gewonnen.' : 'Kampf beenden? Er zählt dann als nicht gewonnen.') : (cur.prog.tcheck || {})[S.arg] === dayStr() ? 'Test-Check beenden? Für heute ist er dann vorbei.' : 'Test-Check beenden? Er wartet dann noch auf dich.')) finishSession(); }, 'aria-label': 'Beenden' }, '✕');
+  const quit = el('button', { class: 'btn-ghost', onclick: () => { if (Gm.ended || Gm.ko || confirm(S.mode !== 'check' ? (Gm.show === 'run' ? 'Lauf beenden? Er zählt dann als nicht gewonnen.' : Gm.show === 'room' ? 'Schatzraum beenden? Er zählt dann als nicht gewonnen.' : 'Kampf beenden? Er zählt dann als nicht gewonnen.') : (cur.prog.tcheck || {})[S.arg] === dayStr() ? 'Test-Check beenden? Für heute ist er dann vorbei.' : 'Test-Check beenden? Er wartet dann noch auf dich.')) finishSession(); }, 'aria-label': 'Beenden' }, '✕');
   const sound = el('button', { class: 'btn-ghost', 'aria-label': 'Ton an oder aus', onclick: e => { const m = !G.muted(); localStorage.setItem('lz.mute', m ? '1' : '0'); e.currentTarget.textContent = m ? '🔇' : '🔊'; } }, G.muted() ? '🔇' : '🔊');
   const wrap = el('div', null, el('div', { class: 'pbar game' }, quit,
     el('div', { class: 'spacer ftitle' }, el('b', null, Gm.title || ''), el('div', { class: 'small muted' }, `Frage ${Math.min(Gm.answered.size + 1, Gm.n)} von ${Gm.n}`)), sound));
@@ -1485,7 +1565,7 @@ function viewPractice() {
   // 2.7 run look: the card and its buttons are hidden while the hero runs (Gm.hides), and the practice time starts at
   // the arrival (the run's seconds go to S.moveSecs, the session's fight.moveSecs)
   const focusLater = () => { const f = card.querySelector('input,textarea'); if (f && f.isConnected && !f.disabled && !isField(document.activeElement)) focusField(f); };
-  const run = Gm.show === 'run';
+  const run = Gm.show === 'run' || Gm.show === 'room';
   if (Gm.waits) {
     card.inert = ctx.footer.inert = true; card.classList.add('wait');
     if (Gm.hides) { card.classList.add('runwait'); ctx.footer.classList.add('runwait'); }
@@ -1625,10 +1705,11 @@ RENDER.vocab = ctx => {
   if (!mode) {
     if (!rec || (!rec.seen && !rec.intro)) mode = 'study';
     else if (rec.box === 0) mode = 'mc';
-    else if (rec.box >= 4 && item.meanings.length > 1) mode = 'all';
+    else if (rec.box >= 4 && item.meanings.length > 1 && pack.meanings !== 'one') mode = 'all'; // 2.10 "meanings": "one": they are alternatives
     else mode = 'one';
   }
   ctx.mode = mode; // the coin's time depends on the form of the question
+  const al = item.lang || 'de'; // 2.10: the meanings' language is the card's own "lang" (default German, also in Latin and English packs)
   const head = [el('div', { class: 'kind' }, kindLabel(item, pack) + (item.tag ? ' · ' + item.tag : '')), el('div', { class: 'term' }, item.term), item.gram ? el('div', { class: 'gram' }, item.gram) : null];
   if (mode === 'study') {
     ctx.study = true;
@@ -1641,31 +1722,42 @@ RENDER.vocab = ctx => {
   }
   const correct = item.meanings.join(', ');
   if (mode === 'mc') {
+    // 2.10 "meanings": "one": a choice shows the main meaning only, and no card that shares a meaning is a wrong choice
+    const one = pack.meanings === 'one', show = it => one ? it.meanings[0] : it.meanings.join(', '), shown = show(item);
+    const free = c => !one || (!c.meanings.some(m => item.meanings.includes(m)) && markMeanings(show(c), item.meanings, 'one', { lang: al }).result === 'wrong');
     const pool = [];
-    for (const cid of item.confuse || []) { const c = pack.items.find(i => i.id === cid); if (c) pool.push(c.meanings.join(', ')); }
-    for (const c of shuffle(pack.items.filter(i => i.type === 'vocab' && i.id !== item.id))) { if (pool.length >= 8) break; pool.push(c.meanings.join(', ')); }
-    const opts = shuffle([correct, ...[...new Set(pool)].filter(o => o !== correct).slice(0, 3)]);
+    for (const cid of item.confuse || []) { const c = pack.items.find(i => i.id === cid); if (c && free(c)) pool.push(show(c)); }
+    // 2.10: wrong choices only from cards answered in the same language
+    for (const c of shuffle(pack.items.filter(i => i.type === 'vocab' && i.id !== item.id && (i.lang || 'de') === al && free(i)))) { if (pool.length >= 8) break; pool.push(show(c)); }
+    const opts = shuffle([shown, ...[...new Set(pool)].filter(o => o !== shown).slice(0, 3)]);
     add(ctx.card, ...head, el('p', { class: 'muted' }, 'Was bedeutet das?'));
     const box = el('div', { class: 'options' });
     for (const o of opts) add(box, el('button', { onclick: e => {
-      const ok = o === correct; e.currentTarget.classList.add(ok ? 'right' : 'wrong');
-      if (!ok) [...box.children].find(b => b.textContent === correct).classList.add('right');
-      ctx.done(ok ? 'right' : 'wrong', { answer: o, correct, showCorrect: true });
+      const ok = o === shown; e.currentTarget.classList.add(ok ? 'right' : 'wrong');
+      if (!ok) [...box.children].find(b => b.textContent === shown).classList.add('right');
+      ctx.done(ok ? 'right' : 'wrong', { answer: o, correct, showCorrect: true, speak: al === 'en' ? item.meanings[0] : null });
     } }, o));
     add(ctx.card, box);
     setFooter(ctx, [el('button', { class: 'btn-big', onclick: () => ctx.done('wrong', { answer: '(weiß nicht)', correct }) }, 'Weiß ich nicht')]);
     return;
   }
   const all = mode === 'all';
-  const inp = textInput(ctx, all ? 'Alle Bedeutungen, mit Komma getrennt' : 'Bedeutung auf Deutsch', () => check());
+  const inp = textInput(ctx, all ? 'Alle Bedeutungen, mit Komma getrennt' : 'Bedeutung auf ' + ({ en: 'Englisch', la: 'Latein' }[al] || 'Deutsch'), () => check());
   add(ctx.card, ...head, el('p', { class: 'muted' }, all ? `Schreibe alle ${item.meanings.length} Bedeutungen aus dem Buch auf.` : 'Was bedeutet das? (eine Bedeutung reicht)'), inp);
   function check() {
     if (!inp.value.trim()) { toast('Schreib eine Antwort – raten ist erlaubt!'); return; }
-    const m = markMeanings(inp.value, item.meanings, all ? 'all' : 'one');
+    const m = markMeanings(inp.value, item.meanings, all ? 'all' : 'one', { lang: al, article: pack.article });
     let msg = null;
-    if (m.wrongParts.length) msg = `„${m.wrongParts.join('“, „')}“ gehört nicht dazu.`;
-    else if (m.result === 'partial') msg = `${m.matched.size} von ${item.meanings.length} Bedeutungen.`;
-    ctx.done(m.result, { answer: inp.value, correct, showCorrect: true, notes: m.notes, articles: m.articles, msg, parts: all ? { hit: m.matched.size, total: item.meanings.length } : null });
+    const other = m.wrongParts.filter(p => !m.artParts.includes(p)), notIn = other.length ? `„${other.join('“, „')}“ gehört nicht dazu.` : '';
+    if (m.artWrong.length) msg = [`Falscher Artikel – richtig: ${m.artWrong.join(', ')}.`, notIn].filter(Boolean).join(' ');
+    else if (m.wrongParts.length) msg = notIn;
+    else if (m.result === 'partial') {
+      // "all" mode: meanings missing and/or (article "half") articles missing; "one" mode: only articles missing
+      const cnt = all && m.matched.size < item.meanings.length ? `${m.matched.size} von ${item.meanings.length} Bedeutungen.` : '';
+      const art = pack.article === 'half' && m.articles.length ? `Artikel fehlt: ${m.articles.join(', ')}` : '';
+      msg = [cnt, art].filter(Boolean).join(' ') || `${m.matched.size} von ${item.meanings.length} Bedeutungen.`;
+    }
+    ctx.done(m.result, { answer: inp.value, correct, showCorrect: true, notes: m.notes, articles: m.articles, msg, parts: all ? { hit: m.matched.size, total: item.meanings.length } : null, speak: al === 'en' ? item.meanings[0] : null });
   }
   setFooter(ctx, [primaryBtn('Prüfen', check)]);
 };
@@ -1677,9 +1769,16 @@ RENDER.typed = ctx => {
     if (!inp.value.trim()) { toast('Schreib eine Antwort – raten ist erlaubt!'); return; }
     const m = bestMatch(inp.value, item.answers, { lang: ctx.lang, strict: ctx.strict, eq: ctx.eq });
     const best = m.answer || item.answers[0];
-    const diff = !m.ok && /\s/.test(best.trim()) && /\s/.test(inp.value.trim()) ? [inp.value, best] : null;
+    // 2.10 (a pack with "article": "half"): the noun without its article is half right
+    const noArt = !m.ok && pack.article === 'half' && ctx.lang === 'de' ? item.answers.find(a => { const x = a.match(/^(?:der|die|das)\s+(.+)$/); return x && compare(inp.value, x[1], { lang: 'de', strict: ctx.strict, eq: ctx.eq }).ok; }) : null;
+    if (noArt) { ctx.done('partial', { answer: inp.value, correct: noArt, msg: `Artikel fehlt: ${noArt}`, speak: noArt }); return; }
+    // "der Vögel" for "die Vögel": the word is right, the article is not (wrong, with the right article named; not for an umlaut slip)
+    const y = !m.ok && pack.article === 'half' && ctx.lang === 'de' ? inp.value.trim().match(/^(der|die|das|den|dem|des)\s+(.+)$/i) : null;
+    const artBad = y ? item.answers.find(a => { const x = a.match(/^(?:der|die|das)\s+(.+)$/); if (!x) return false; const c = compare(y[2], x[1], { lang: 'de', strict: ctx.strict, eq: ctx.eq }); return c.ok && !c.notes.includes('umlaut'); }) : null;
+    const corr = artBad || best;
+    const diff = !m.ok && /\s/.test(corr.trim()) && /\s/.test(inp.value.trim()) ? [inp.value, corr] : null;
     const notes = m.ok ? m.notes : m.notes.map(n => 'strict_' + n);
-    ctx.done(m.ok ? 'right' : 'wrong', { answer: inp.value, correct: best, diff, notes, msg: m.near ? 'Fast – achte auf die Schreibung.' : null, speak: best });
+    ctx.done(m.ok ? 'right' : 'wrong', { answer: inp.value, correct: corr, diff, notes, msg: artBad ? `Falscher Artikel – richtig: ${artBad}.` : (m.near ? 'Fast – achte auf die Schreibung.' : null), speak: corr });
   }
   setFooter(ctx, [hintBtn(ctx), primaryBtn('Prüfen', check)].filter(Boolean));
 };
@@ -2038,8 +2137,8 @@ function viewSummary() {
   const toIsland = () => { S = null; if (packsOf(Gm.subj).length) go('subject', Gm.subj); else go('home'); };
   // not won: the same fight again; a fight asks only its questions still open (2.3), so the button says how many
   const again = done || mode === 'check' ? null : fightPlan(mode, arg), nAgain = again ? new Set(again.queue.map(q => q.key)).size : 0;
-  const ra = !!(again && again.spec && again.spec.show === 'run'), nq = `${nAgain} ${nAgain === 1 ? 'Frage' : 'Fragen'}`; // 2.7: the run look's labels
-  const nx = done || S.mode === 'check' ? nextStep(Gm) : { label: ra ? (nAgain ? `🏃 Nochmal (${nq})` : '🏃 Nochmal laufen') : nAgain ? `⚔️ Nochmal (${nq})` : '⚔️ Nochmal kämpfen', fn: () => startSession(mode, arg) };
+  const aw = lookW(again && again.spec && again.spec.show), nq = `${nAgain} ${nAgain === 1 ? 'Frage' : 'Fragen'}`; // 2.7/2.9: the look's labels
+  const nx = done || S.mode === 'check' ? nextStep(Gm) : { label: nAgain ? `${aw.ic} Nochmal (${nq})` : aw.again, fn: () => startSession(mode, arg) };
   if (nx) add(box, el('button', { class: 'btn-pri btn-big', onclick: nx.fn }, nx.label), el('p'));
   add(box, el('button', { class: 'btn-big', onclick: toQuest || toIsland }, toQuest ? 'Zur Quest' : 'Zur Insel'));
   return box;
@@ -2050,9 +2149,12 @@ function nextStep(Gm) {
     const fd = Q.find(Gm.pid, Gm.qid);
     if (fd) {
       const st = Q.questState(fd.pack, fd.q), f = st.fights.find(x => !x.won);
-      const runs = lookFor({ kind: 'fight', pid: Gm.pid, subj: subjectOf(fd.pack) }) === 'run'; // 2.7: that start's look
-      if (f) return { label: (runs ? '🏃 Nächster Lauf: ' : '⚔️ Nächster Kampf: ') + f.title, fn: () => startSession('fight', [Gm.pid, Gm.qid, f.id].join('#')) };
-      if (st.bossOpen && !st.bossWon) return { label: '👑 Auf zum Endgegner!', fn: () => startSession('boss', Gm.pid + '#' + Gm.qid) };
+      const lk = lookFor({ kind: 'fight', pid: Gm.pid, subj: subjectOf(fd.pack) }), lw = lookW(lk); // 2.7/2.9: that start's look
+      const kn = knownOn(fd.pack, fd.q, lk), toMap = what => ({ label: '🔦 Zur Karte: ' + what, fn: () => { S = null; go('quest', Gm.pid + '#' + Gm.qid); } });
+      const fk = f && kn(f) ? f : st.fights.find(x => !x.won && kn(x)); // 2.9: on the quest map only a door already found
+      if (fk) return { label: lw.next + fk.title, fn: () => startSession('fight', [Gm.pid, Gm.qid, fk.id].join('#')) };
+      if (f) return toMap('Finde die nächste Tür!');
+      if (st.bossOpen && !st.bossWon) return kn('boss') ? { label: '👑 Auf zum Endgegner!', fn: () => startSession('boss', Gm.pid + '#' + Gm.qid) } : toMap('Finde das Tor des Endgegners!');
       if (st.perfect) { // times tables: the next coin still open today (not the fight just played)
         const cf = st.fights.find(x => x.coins && !(Gm.kind === 'fight' && x.id === Gm.fid));
         if (cf) return { label: '⚔️ Nächster Kampf: ' + cf.title, fn: () => startSession('fight', [Gm.pid, Gm.qid, cf.id].join('#')) };
@@ -2283,9 +2385,11 @@ function parentKidTab(box) {
     body: () => {
       const out = [];
       // the run part: which island, the lock, what the child can do now, and the pace of runs against fights
-      out.push(el('p', { class: 'small muted' }, 'Lauf is a new look for the same fights: between two questions the child runs, jumps and slides through a short stretch to the next bad guy (at most 20 seconds, a good run about 10; about 2 minutes more per fight of 10 questions), and the question appears when the hero arrives. The seconds left on the run clock come on top of that question\'s coin time. Coins, chests, stars and the 70 % rule are the same as in a fight; a coin never depends on jumping (it lies on the path). It is on one island only. From 3 days before a dated test on that island it goes back to fights until the test is over. Running time does not count as practice time.'));
+      out.push(el('p', { class: 'small muted' }, 'Lauf is a new look for the same fights: between two questions the child runs, jumps and slides through a short stretch to the next bad guy (at most 20 seconds, a good run about 10; about 2 minutes more per fight of 10 questions), and the question appears when the hero arrives. The seconds left on the run clock come on top of that question\'s coin time. Coins, chests, stars and the 70 % rule are the same as in a fight; a coin never depends on jumping (it lies on the path). Schatzräume (treasure rooms) is a third look: the fight is a dark dungeon seen from above, one bad guy per room; the child explores it with a torch and walks into a bad guy to get his question (the same 20 second clock and bonus; at 0 seconds the hero is brought to the nearest bad guy). The quest itself is a dark map there too: one door per fight and the boss gate; a fight shows in the list once the child found its door (or played it), and the map remembers what was explored. No coins on the map: they come only from answers. Both are on one island only. From 3 days before a dated test on that island it goes back to fights until the test is over. Running time does not count as practice time.'));
       if (!rLoaded) out.push(el('p', { class: 'small', style: 'color:var(--bad)' }, 'The run look did not load (run.js is missing): fights only. Upload index.html and run.js again.'));
       else {
+        if (!roomsOn()) out.push(el('p', { class: 'small', style: 'color:var(--bad)' }, 'Schatzräume did not load (rooms.js is missing): Kampf and Lauf only. Upload index.html and rooms.js again.'));
+        else if (typeof QM === 'undefined') out.push(el('p', { class: 'small', style: 'color:var(--bad)' }, 'The quest map did not load (qmap.js is missing): Schatzräume shows the plain fight list. Upload index.html and qmap.js again.'));
         if (typeof PF === 'undefined') out.push(el('p', { class: 'small', style: 'color:var(--bad)' }, 'The platformer did not load (plat.js is missing): the hero runs the old short way by himself. Upload index.html and plat.js again.'));
         const auto = runIslandOf(true), why = auto.how === 'child' ? 'picked by the child' : 'most questions without typing';
         const isl = subjects().filter(runPacks); // not an island with times tables only (it never runs)
@@ -2299,7 +2403,7 @@ function parentKidTab(box) {
         const rs = rIsl.subj ? runState(rIsl.subj) : null, dm = d => { const [, m, dd] = String(d).split('-'); return `${+dd}.${+m}.`; };
         const now = st.showLock === true ? 'locked by you' : !rs ? 'no island has packs for the run yet'
           : rs.why === 'test' ? `locked until after the test on ${dm(rs.until)}` : rs.why === 'nowin' ? `after the first won fight on ${rIsl.subj}`
-          : rs.show ? `the child can pick Lauf on ${rIsl.subj} (${rs.look === 'run' ? 'Lauf' : 'Kampf'} is picked)` : 'fights only';
+          : rs.show ? `the child can pick Lauf${roomsOn() ? ' or Schatzräume' : ''} on ${rIsl.subj} (${{ run: 'Lauf', room: 'Schatzräume' }[rs.look] || 'Kampf'} is picked)` : 'fights only';
         out.push(el('p', { class: 'small' }, 'Now: ' + now));
         if (rIsl.subj) out.push(el('p', { class: 'small' }, runPace(rIsl.subj).line));
       }

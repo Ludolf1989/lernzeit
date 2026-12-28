@@ -16,6 +16,9 @@
    2.7 run look "Lauf" (spec.show 'run', chosen in app.js fightPlan): the same fight, but the hero runs a 5 s leg to
    each bad guy (run.js draws it) and the card opens when he arrives; the hearts show the same health units. Without
    run.js, or for a stage whose course failed, it is a Kampf.
+   2.9 room look "Schatzräume" (spec.show 'room'): the same fight in a dark dungeon seen from above (rooms.js); the child
+   walks to the bad guys, each meeting is the Lauf duel (the course has the platformer's interface, so SHOWS.plat plays
+   it). Without rooms.js or run.js it is a Kampf.
    Loaded before quest.js and app.js; uses their helpers only inside functions. */
 'use strict';
 const G = (() => {
@@ -24,6 +27,8 @@ const G = (() => {
   // 1 point (log line GS_WHY, source 'piece'). The parent's two settings per child, "absent" = these defaults:
   // settings.gsplit (a boolean only when it differs from GS_ON) and settings.gsLabel ('von' = "3 von 8", 'frac' = "3/8")
   const GS_SET = 8, GS_WHY = 'Goldsplitter', GS_ON = true, GS_LABEL = 'von';
+  /** 2.7/2.9: the looks where the hero moves between the questions (Lauf, Schatzräume): their show, hearts and heroes */
+  const moves = show => show === 'run' || show === 'room';
   const gsplitOn = () => { const v = cur.prog.settings && cur.prog.settings.gsplit; return typeof v === 'boolean' ? v : GS_ON; };
   const gsLabelOf = () => (cur.prog.settings && cur.prog.settings.gsLabel) || GS_LABEL;
   const pieceLabel = k => gsLabelOf() === 'frac' ? `${k}/${GS_SET}` : `${k} von ${GS_SET}`;
@@ -221,11 +226,13 @@ const G = (() => {
   }
   /** before a Lauf: "who runs today?" (only heroes with run and jump; locked ones grey). One tap starts. Fewer than two
       unlocked runners: no question, go() at once */
-  function runHeroPicker(subj, go) {
+  function runHeroPicker(subj, go, look) {
     const hs = runHeroes(subj);
     if (hs.filter(x => x.open).length < 2) { go(); return; }
     const g = gs(), coins = g.coins[subj] || 0, cur0 = runHeroFor(subj);
-    const box = el('div', null, el('h2', null, '🏃 Wer läuft heute?'), el('p', { class: 'small muted' }, 'Hier laufen nur Helden, die rennen und springen können.'));
+    const box = look === 'room' // 2.9: the same heroes explore the Schatzräume
+      ? el('div', null, el('h2', null, '🏰 Wer erkundet heute?'), el('p', { class: 'small muted' }, 'Hier erkunden nur Helden, die rennen und springen können.'))
+      : el('div', null, el('h2', null, '🏃 Wer läuft heute?'), el('p', { class: 'small muted' }, 'Hier laufen nur Helden, die rennen und springen können.'));
     const grid = el('div', { class: 'heroes' });
     for (const x of hs) {
       const s = portraitSrc(x.id) || faceSrc(x.id), pic = s ? el('img', { src: s, alt: '' }) : el('div', { class: 'emo' }, '🦸');
@@ -299,7 +306,7 @@ const G = (() => {
       heroU: sz.heroMax, foeU: sz.foeMax, hp: 100, foeHp: 100, answered: new Set(), score: 0, okKeys: new Set(),
       dizzy: false, ko: false, won: false, ended: false, escaped: false, calm: false, kosHere: 0, power, throws: 0, row: 0, bestRow: 0,
       coins: { got: 0, slow: 0, lost: 0 }, chests: { got: 0, slow: 0, lost: 0, full: 0 }, dent: 1, drops: [], moveI: 0, start: Sx.queue.map(q => Object.assign({}, q)),
-      hero: spec.show === 'run' ? runHeroFor(spec.subj) : heroFor(spec.subj), intro: true, showEnd: 0, booked: false, // 2.8: the Lauf's own pick
+      hero: moves(spec.show) ? runHeroFor(spec.subj) : heroFor(spec.subj), intro: true, showEnd: 0, booked: false, // 2.8: the Lauf's own pick
     });
     // a pack with coins: "fight": no coin per question; all n right in time = 1 coin, once per fight and day
     const pk = cur.packs[spec.pid];
@@ -322,7 +329,7 @@ const G = (() => {
   function restart(Sx) {
     const Gm = Sx.game;
     // 2.7: a run started again stays a run, unless a test lock or the parent's lock started meanwhile (Kampf never runs)
-    if (Gm.show === 'run' && typeof runState === 'function' && runState(Gm.subj).look !== 'run') Gm.show = 'arena';
+    if (moves(Gm.show) && typeof runState === 'function' && runState(Gm.subj).look !== Gm.show) Gm.show = 'arena';
     Object.assign(Gm, { legOn: false, leg: null, introP: null, showP: null, showMs: 0 }); // the old stage's leg and show are gone with it
     Sx.queue = shuffle(restartQueue(Gm).map(q => Object.assign({}, q))); Sx.i = 0; // right/wrong/wrongKeys stay: they count the whole session (report, minutes)
     Object.assign(Gm, sizeOf(new Set(Sx.queue.map(q => q.key)).size)); // fewer questions: the 70 % rule for the new size
@@ -335,7 +342,10 @@ const G = (() => {
 
   /* ---------------------------------------------------------------- the stage: built once per fight, kept across questions */
   let stg = null; // { gen, box, hud refs, tick }
-  function unmountStage() { stopTick(); if (stg) { ST.unmount(); stg = null; } }
+  function unmountStage() {
+    stopTick();
+    if (stg) { try { if (stg.course && typeof stg.course.stop === 'function') stg.course.stop(); } catch (e) { /* only a clean-up */ } ST.unmount(); stg = null; }
+  }
   function leave() { unmountStage(); }
   let tick = null, liveSx = null;
   function stopTick() { if (tick) clearInterval(tick); tick = null; }
@@ -361,6 +371,14 @@ const G = (() => {
     // here, this stage stays a Kampf (showOf), the fight goes on
     let course = null, hearts = null;
     const box = el('div', { class: 'stage v2' + (Gm.kind === 'boss' ? ' boss' : '') });
+    if (Gm.show === 'room' && typeof RN !== 'undefined' && typeof RM !== 'undefined') { // 2.9 Schatzräume
+      const seed = Q.hash([Gm.pid || Gm.subj, Gm.qid, Gm.fid, Gm.kosHere, 'room'].join('#'));
+      // one bad guy per meeting: every queue item is one (a study card's question comes again after it)
+      try { course = RM.course({ seed, subj: Gm.subj, kind: Gm.kind, n: Sx.queue.length, host: box, sound: k => sfx(PLAT_SFX[k] || null), float: (t, x, y, c) => ST.float(t, x, y, c, true),
+        foeAt: i => minionAt(Gm, i), captain: Object.assign(lookOf(Gm.foe), { boss: Gm.kind === 'boss', guard: true }),
+        rooms: (world() && world().rooms) || null, src: wsrc }); } catch (e) { warnShow(e); course = null; }
+      if (course) try { hearts = RN.hearts(null, Gm.heroU, Gm.heroMax, U); } catch (e) { warnShow(e); hearts = null; }
+    }
     if (Gm.show === 'run' && typeof RN !== 'undefined') {
       const seed = Q.hash([Gm.pid || Gm.subj, Gm.qid, Gm.fid, Gm.kosHere].join('#'));
       // 2.8: the platformer (plat.js) when it is there; the 2.7 course otherwise
@@ -369,7 +387,7 @@ const G = (() => {
       if (!course) try { course = RN.course({ seed, subj: Gm.subj, kind: Gm.kind, sound: k => sfx(k === 'pick' ? 'piece' : 'hop') }); } catch (e) { warnShow(e); course = null; }
       if (course) try { hearts = RN.hearts(null, Gm.heroU, Gm.heroMax, U); } catch (e) { warnShow(e); hearts = null; }
     }
-    if (Gm.show === 'run' && !course) Gm.show = 'arena'; // no course (run.js missing or broken): this fight is a Kampf, and its records say so
+    if (moves(Gm.show) && !course) Gm.show = 'arena'; // no course (run.js or rooms.js missing or broken): this fight is a Kampf, and its records say so
     const heroBar = bar('me', Gm.hp), foeBar = bar('foe', Gm.foeHp); // with hearts the bar stays as a node off screen
     const coinT = el('div', { class: 'coint' }, '🪙');
     const bag = el('div', { class: 'tools' });
@@ -457,7 +475,7 @@ const G = (() => {
     const coinLine = pf ? (pf.today ? '🪙 heute schon geholt – morgen wieder' : `🪙 1 für ${Gm.n} von ${Gm.n} richtig in der Zeit`) : Gm.timed ? '⏱ mit Zeit, wie im Test'
       : chestsHere ? [coinsHere ? `🪙 ${coinsHere}` : null, `🎁 ${chestsHere} ${chestsHere === 1 ? 'Truhe' : 'Truhen'}`].filter(Boolean).join(' · ') + ' zu holen' : `🪙 ${coinsHere} zu holen`;
     const pic = (id, cls) => { const s = portraitSrc(id); return s ? el('img', { class: 'vsp ' + cls, src: s, alt: '' }) : el('div', { class: 'vsp emo ' + cls }, /^emo-/.test(id) ? emojiOf(id) : '🦸'); };
-    const run = showOf(Gm) !== SHOWS.arena && Gm.kind !== 'boss', fightWord = run ? '🏃 Lauf' : 'Kampf';
+    const run = showOf(Gm) !== SHOWS.arena && Gm.kind !== 'boss', fightWord = run ? (Gm.show === 'room' ? '🏰 Schatzraum' : '🏃 Lauf') : 'Kampf';
     const what = Gm.kind === 'boss' ? '👑 Endgegner' : Gm.kind === 'rematch' ? '↻ Er ist zurück!' : Gm.kind === 'fehler' ? '🎯 Fehler besiegen' : Gm.kind === 'check' ? '📝 Test-Check' : (Gm.total > 1 ? `${fightWord} ${Gm.idx + 1} von ${Gm.total}` : fightWord);
     const sp = el('div', { class: 'vsplash v2', style: bg ? `background-image:url(${bg})` : '' },
       pic(Gm.hero, 'l'), pic(Gm.foe, 'r'),
@@ -889,7 +907,7 @@ const G = (() => {
   }
   /* run show end */
   /** the show of this fight's look: the run look only with run.js loaded and its course built for this stage */
-  const showOf = Gm => (Gm.show === 'run' && typeof RN !== 'undefined' && (!stg || !!stg.course)) ? Object.assign({}, SHOWS.arena, SHOWS.run, stg && stg.course && stg.course.plat ? SHOWS.plat : null) : SHOWS.arena;
+  const showOf = Gm => (moves(Gm.show) && typeof RN !== 'undefined' && (!stg || !!stg.course)) ? Object.assign({}, SHOWS.arena, SHOWS.run, stg && stg.course && stg.course.plat ? SHOWS.plat : null) : SHOWS.arena;
 
   /** the answer: health, coin and loot change at once (and are saved), then the show plays.
       info.parts.list (cloze): one scene per gap. Returns { heroKo, won, ended } */
@@ -1198,7 +1216,7 @@ const G = (() => {
     const Gm = Sx.game; if (!Gm) return null;
     const res = Gm.res || book(Sx), g = gs();
     const box = el('div', { class: 'card loot' });
-    add(box, el('h2', null, Gm.won ? (Gm.kind === 'boss' ? '👑 Endgegner besiegt: ' : '🏆 Besiegt: ') + nameOf(Gm.foe) + '!' : Gm.escaped ? '💨 ' + nameOf(Gm.foe) + ' ist entkommen' : Gm.calm || Gm.ko ? 'K.O. – nächstes Mal klappt es!' : Gm.show === 'run' ? 'Lauf beendet' : 'Kampf beendet'));
+    add(box, el('h2', null, Gm.won ? (Gm.kind === 'boss' ? '👑 Endgegner besiegt: ' : '🏆 Besiegt: ') + nameOf(Gm.foe) + '!' : Gm.escaped ? '💨 ' + nameOf(Gm.foe) + ' ist entkommen' : Gm.calm || Gm.ko ? 'K.O. – nächstes Mal klappt es!' : Gm.show === 'run' ? 'Lauf beendet' : Gm.show === 'room' ? 'Schatzraum beendet' : 'Kampf beendet'));
     if (Gm.won) add(box, el('div', { class: 'bigstars center' }, starsEl(res.stars)));
     const pf = Gm.perfect;
     if (pf) {
@@ -1242,6 +1260,8 @@ const G = (() => {
     loadAssets, installAssets, removeAssets, hasAssets: () => !!(A && Object.keys(A.m).length), assetParts: () => (A ? Object.keys(A.m) : []), assetInfo: p => A && A.m[p],
     gs, setup, restart, stage, onQuestion, onAnswer, stopTick, pauseCoin, leave, book, use, koActions, heroPicker, heroFor, unlockModal, summaryBlock,
     runHeroes, runHeroFor, runHeroPicker, // 2.8 Lauf heroes
+    look: lookOf, // 2.9 the quest map: a fighter's look (atlas frames and image, else the emoji)
+    roomLooks: () => ({ rooms: (world() && world().rooms) || null, src: wsrc }), // 2.9 the quest map: the world file's room pictures
     pointsOpen, addPoints, sfx, muted, emit, on: f => listeners.push(f), islandList, lootImg, faceSrc, portraitSrc, nameOf, emojiOf, roster, sceneIds,
     helperIds, helperBtn, helperModal, migrateDays, settle, fighter, LOOT, BAG_MAX, PARTS, dev,
     gsplitOn, pieceLabel, GS: { SET: GS_SET, WHY: GS_WHY, ON: GS_ON, LABEL: GS_LABEL }, // 2.7 Goldsplitter (app.js parent card, badges.js)

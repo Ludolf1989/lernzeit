@@ -16,6 +16,8 @@ Re-importing a pack with the same `id` replaces its content and keeps progress f
 | `subject` | no | `Latein`, `Deutsch`, `Englisch` … shown above each exercise. |
 | `lang` | no | Language of the answers: `la`, `de` or `en`. Default `de`. |
 | `spelling` | no | `lenient` (default): case and umlaut slips count as right with a note. `strict`: they count as wrong (use for spelling and dictation). |
+| `article` | no | Version 2.10: `"half"` = a German noun typed without its article is **half right** ("Artikel fehlt: der Vogel"), in `vocab` and `typed` items. A wrong article ("die Vogel") is wrong, with the message "Falscher Artikel – richtig: der Vogel." Without the field a missing article only adds the note "Artikel mitlernen!". |
+| `meanings` | no | Version 2.10: `"one"` = the `meanings` of a `vocab` item are alternatives (fast, quick): one is always enough, also after many repetitions, and a multiple-choice question shows only the first meaning (no card that shares a meaning is offered as a wrong choice). Made for word packs. |
 | `source` | no | Where the material comes from (book, pages). |
 | `math` | no | Version 2.1: `true` draws fractions in texts stacked (`3/4`, mixed numbers `2 3/4`). On by default when `subject` starts with "Mathe"; `false` turns it off. Numbers after `S.`, `Seite` or `Nr.` stay flat (`S. 6/7`); write other ranges as `6–7`. |
 | `exam` | no | `{ "title", "date": "YYYY-MM-DD" or null, "chapters": [7, 11], "topics": ["…"] }`. While the test is ahead, items from these chapters or topics come first and the home screen counts down. The parent can set or change the date in the app. |
@@ -53,7 +55,7 @@ Re-importing a pack with the same `id` replaces its content and keeps progress f
 ### `vocab`: learn a word
 `term` (as in the book: `rogare, rogo`), `meanings` (list, the book's wording), optional `gram` (`f`, `Adv.`, `Präp. m. Akk.`), `example` (`{ "la": "…", "de": "…" }`), `hook` (memory aid), `confuse` (ids of look-alike words used as wrong options), `tag`.
 
-The app shows a study card first, then multiple choice, then typing one meaning, and after the 4th repetition all meanings. Brackets in meanings are optional parts: `(vor)bereiten` accepts "bereiten" and "vorbereiten"; `bei (wo?)` accepts "bei". Answers without the article count as right with a note "Artikel mitlernen".
+The app shows a study card first, then multiple choice, then typing one meaning, and after the 4th repetition all meanings. Brackets in meanings are optional parts: `(vor)bereiten` accepts "bereiten" and "vorbereiten"; `bei (wo?)` accepts "bei". Answers without the article count as right with a note "Artikel mitlernen". Version 2.10: a `vocab` item with `"lang": "en"` is answered in English (only the item's own `lang` counts: a `vocab` item without it is answered in German, also in a Latin or an English pack): "to" in front may be there or not where the meaning starts with "to" (`go` = `to go`), "a", "an", "the" where it does not (`a dog` = `dog`); "to can" for `can` stays wrong, the input says "Bedeutung auf Englisch", wrong choices come only from items answered in the same language, and a 🔊 button reads the answer aloud.
 
 ### `typed`: short free answer
 `prompt`, `answers` (all accepted answers), optional `context` (shown in a grey box), `lang` (overrides the pack language).
@@ -171,7 +173,7 @@ A pack already on the phone that is so broken that no screen could use it is set
 ```
 
 ## Graphics files (`lernzeit-assets-2`)
-Optional, for the fights. Three files, imported with *Import pack* like a pack, stored once per device for all profiles (Cache Storage), not per profile: `lernzeit-grafik-1-helden.json` (heroes and helpers), `-2-gegner.json` (bad guys and bosses), `-3-welt.json` (scenes, islands, VS backgrounds, loot, since 2.8 the platformer's tiles). Each part works alone; a missing part means emoji fighters or colour backgrounds. A new version of a part replaces the old one only when all its images are stored (a failed or interrupted import keeps the old one). The version-1 file (`lernzeit-assets-1`) is not used any more.
+Optional, for the fights. Three files, imported with *Import pack* like a pack, stored once per device for all profiles (Cache Storage), not per profile: `lernzeit-grafik-1-helden.json` (heroes and helpers), `-2-gegner.json` (bad guys and bosses), `-3-welt.json` (scenes, islands, VS backgrounds, loot, since 2.8 the platformer's tiles, since 2.9 the treasure rooms' floors and walls). Each part works alone; a missing part means emoji fighters or colour backgrounds. A new version of a part replaces the old one only when all its images are stored (a failed or interrupted import keeps the old one). The version-1 file (`lernzeit-assets-1`) is not used any more.
 
 | Field | Meaning |
 |---|---|
@@ -185,6 +187,7 @@ Optional, for the fights. Three files, imported with *Import pack* like a pack, 
 | `vs` (welt) | List of image paths: backgrounds of the VS screen before a fight. |
 | `loot` (welt) | `{ "heal", "time", "throw", "pokal" }`: image paths for the potions, the throwable and the weekly cup. |
 | `tiles` (welt, since 2.8) | `{ "grass"|"sand"|"ice"|"castle": { "atlas", "cell", "cells": [names], "decor": { "tree"|"bush"|"flowers"|"rock": [{ "src", "h" }] } } }`: the platformer's tile looks. `atlas` is one row of `cell`-pixel squares (default 128) named by `cells` in order: the code's tile names (`fillA`, `top`, `topL`, `edgeL`, `slabM`, `su1`, `crate`, `plank`, …), optional `underL`/`underM`/`underR` (hung under platforms) and `gemA`/`gemB`. A name the atlas lacks is drawn by the code; `h` is the decor height in tiles. Each island has a fixed look (Deutsch and Sachkunde grass, Mathe ice, Englisch and Einmaleins sand, Latein castle). Older apps ignore the field. |
+| `rooms` (welt, since 2.9) | `{ "grass"|"sand"|"ice"|"castle": { "floor": { "src", "tiles" }, "wall": { "src", "tiles" } } }`: the looks of the treasure rooms (Schatzräume) and the quest map, seen from above. Each picture is one seamless square that repeats over the map; `tiles` says how many map tiles it spans (1–16). The floor fills the floors (squashed: the floor where the question is asked), the wall the wall faces and the back wall there (darkened: the wall tops). A look without both pictures is drawn by the code; the looks per island are those of `tiles`. Older apps ignore the field. |
 | `files` | `{ "<path>": "<base64>" }`: the images (WebP, PNG or JPEG). |
 
 Stock images in such a file usually come with a licence for personal use only: keep the files private, like the packs.
