@@ -1,6 +1,6 @@
 /* Lernzeit – practice what school asks for. Personal use, no tracking, data stays on the device. */
 'use strict';
-const VERSION = '2.10.0';
+const VERSION = '2.12.0';
 
 /* ------------------------------------------------------------------ helpers */
 const $ = (s, r = document) => r.querySelector(s);
@@ -31,12 +31,91 @@ function fmtDate(s) { if (!s) return ''; const [y, m, d] = s.split('-'); return 
 // there first: the children's data on the phone is never touched. The test profile never goes into real storage.
 // The graphics manifests (lz.assets…) belong to the device and its image cache, not to a profile: never in the sandbox.
 const inSandbox = k => !!sandbox && !String(k).startsWith('lz.assets');
+/* 2.12: the packs (lz.packs.<pid>, lz.bad.<pid>) are stored compressed: a site gets about 5 MB of localStorage, and
+   the word packs alone need more than that as plain JSON. LZW with a growing code width, 15 bits in each stored char
+   (+32), so every char is a plain BMP char (32…32799, no surrogates): safe in localStorage, in JSON and in a UTF-8
+   backup file. The scheme is the one of lz-string by pieroxy (MIT licence), written again here; the stored format is
+   that of its compressToUTF16. A stored value starts with ZP; an older plain JSON value is read as before. */
+const LZ = (() => {
+  function pack(s) {
+    // the dictionary as a tree of codes: the code of "w + c" is kids.get(code(w) * 65536 + c), so no long strings are
+    // built or hashed; one[c] is the code of the single char c, fresh holds the single chars not yet written
+    const out = [], kids = new Map(), one = new Int32Array(65536).fill(-1), fresh = new Map();
+    let val = 0, pos = 0, bits = 2, grow = 2, size = 3, w = -1;
+    const put = (v, n) => { for (let i = 0; i < n; i++) { val = (val << 1) | (v & 1); v >>= 1; if (++pos === 15) { out.push(String.fromCharCode(val + 32)); val = 0; pos = 0; } } };
+    const tick = () => { if (--grow === 0) { grow = 1 << bits; bits++; } };
+    const emit = t => {
+      const c = fresh.get(t);
+      if (c !== undefined) { // a char's first use: the char itself, after the code 0 (8 bits) or 1 (16 bits)
+        if (c < 256) { put(0, bits); put(c, 8); } else { put(1, bits); put(c, 16); }
+        tick(); fresh.delete(t);
+      } else put(t, bits);
+      tick();
+    };
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      let cc = one[c];
+      if (cc < 0) { cc = one[c] = size++; fresh.set(cc, c); }
+      if (w < 0) { w = cc; continue; }
+      const key = w * 65536 + c, nx = kids.get(key);
+      if (nx !== undefined) { w = nx; continue; }
+      emit(w); kids.set(key, size++); w = cc;
+    }
+    if (w >= 0) emit(w);
+    put(2, bits); // the end
+    for (;;) { val <<= 1; if (++pos === 15) { out.push(String.fromCharCode(val + 32)); break; } }
+    return out.join('') + ' ';
+  }
+  /** the text again, or null when z is not a whole compressed text */
+  function unpack(z) {
+    const n = z.length;
+    if (!n) return null;
+    let val = z.charCodeAt(0) - 32, mask = 16384, idx = 1;
+    const read = k => { let r = 0; for (let i = 0; i < k; i++) { if (val & mask) r |= 1 << i; mask >>= 1; if (!mask) { mask = 16384; val = z.charCodeAt(idx++) - 32; } } return r; };
+    const lit = t => String.fromCharCode(read(t === 0 ? 8 : 16));
+    const first = read(2);
+    if (first === 2) return '';
+    if (first > 2) return null;
+    let w = lit(first), bits = 3, grow = 4;
+    const dict = [0, 1, 2, w], out = [w];
+    for (;;) {
+      if (idx > n) return null;
+      let code = read(bits), entry;
+      if (code === 2) return out.join('');
+      if (code < 2) { dict.push(lit(code)); code = dict.length - 1; if (--grow === 0) { grow = 1 << bits; bits++; } }
+      if (code < dict.length) entry = dict[code];
+      else if (code === dict.length) entry = w + w[0];
+      else return null;
+      out.push(entry);
+      dict.push(w + entry[0]);
+      w = entry;
+      if (--grow === 0) { grow = 1 << bits; bits++; }
+    }
+  }
+  return { pack, unpack };
+})();
+const ZP = 'Z1:', zKey = k => /^lz\.(packs|bad)\./.test(String(k));
+/** the text to store for key k: compressed for the pack keys when that is smaller and comes back unchanged, else plain */
+function zipFor(k, s) {
+  if (!zKey(k) || typeof s !== 'string' || s.length < 1000 || s.startsWith(ZP)) return s;
+  const z = LZ.pack(s);
+  return z.length < s.length && LZ.unpack(z) === s ? ZP + z : s;
+}
+/** a stored text as JSON text (null: a compressed value that is broken) */
+const unzip = v => v.startsWith(ZP) ? LZ.unpack(v.slice(ZP.length)) : v;
 const store = {
-  get(k, d) { try { const v = inSandbox(k) && sandbox.has(k) ? sandbox.get(k) : localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  get(k, d) {
+    try {
+      const v = inSandbox(k) && sandbox.has(k) ? sandbox.get(k) : localStorage.getItem(k);
+      if (!v) return d;
+      const t = unzip(v); if (t == null) throw new Error('broken compressed value');
+      return JSON.parse(t);
+    } catch (e) { return d; }
+  },
   set(k, v) {
     if (inSandbox(k)) { sandbox.set(k, JSON.stringify(v)); return true; }
     if (devLeak(k, v)) return true;
-    try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { toast('Speichern fehlgeschlagen: ' + e.message, 5000); return false; }
+    try { localStorage.setItem(k, zipFor(k, JSON.stringify(v))); return true; } catch (e) { toast('Speichern fehlgeschlagen: ' + e.message, 5000); return false; }
   },
   del(k) { if (inSandbox(k)) { sandbox.set(k, null); return; } localStorage.removeItem(k); },
 };
@@ -523,40 +602,23 @@ function weakest(pack, ids, n, skip) {
   return ids.filter(id => !have.has(id)).map(id => entryByKey(pack.id + '/' + id)).filter(Boolean)
     .sort((a, b) => ((b.rec ? b.rec.wrong : 0) - (a.rec ? a.rec.wrong : 0)) || ((a.rec ? a.rec.box : 0) - (b.rec ? b.rec.box : 0))).slice(0, n).map(x => x.item.id);
 }
-/* ------------------------------------------------------------------ 2.7 the run look "Lauf": pilot island, switch, locks
-   settings.show = { subject: 'run' | 'room' | 'arena' } (the kid switch; 'room' = 2.9 Schatzräume), settings.roomTried
-   = { subject: 1 } (the child picked Schatzräume there once: no "Neu!" any more), settings.showIsl (the parent's
-   island), settings.showLock (fights only). "Absent" is the default: Kampf everywhere until the child taps Lauf. Every read guards a missing or
-   broken value (a profile from before 2.7 has none of them). Nothing is cached: a few hundred items are counted. */
+/* ------------------------------------------------------------------ 2.7 the looks of a fight: Kampf, Lauf (2.7), Schatzräume (2.9)
+   settings.show = { subject: 'run' | 'room' | 'arena' } (the kid switch per island; 'room' = Schatzräume), settings.roomTried
+   = { subject: 1 } (the child picked Schatzräume there once), settings.noRun / settings.noRoom (2.11: the parent turned Lauf /
+   Schatzräume off), settings.showLock (before 2.11: both off). "Absent" is the default: Kampf until the child taps another look.
+   2.11: the switch is on every island (before: one pilot island, settings.showIsl, which is now ignored). Every read guards a
+   missing or broken value (a profile from before 2.7 has none of them). */
 const plainObj = o => !!o && typeof o === 'object' && !Array.isArray(o);
 const ownKey = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const showsOf = () => plainObj(cur.prog.settings.show) ? cur.prog.settings.show : {};
-/** 2.9: the child's pick on an island: 'run', 'room' (only with rooms.js) or 'arena' */
-const pickOf = (sh, subj) => { const v = ownKey(sh, subj) ? sh[subj] : null; return v === 'run' ? 'run' : v === 'room' && typeof RM !== 'undefined' ? 'room' : 'arena'; };
 const roomsOn = () => typeof RM !== 'undefined';
-/** a question with no text field (the phone's keyboard never opens): choice, kasus, order, numline "place" */
-const noTyping = item => ['choice', 'kasus', 'order'].includes(item.type) || (item.type === 'numline' && item.mode === 'place');
-/** the island with the most questions without typing (daily recaps, times tables and extra items not counted; ties:
-    the first name A–Z); null without such packs */
-function autoIsland() {
-  const n = {};
-  for (const pk of Object.values(cur.packs)) {
-    if (isDaily(pk) || Q.perfectPack(pk)) continue;
-    const s = subjectOf(pk); n[s] = (n[s] || 0) + pk.items.filter(it => !it.more && Q.visible(pk, it) && noTyping(it)).length;
-  }
-  return Object.keys(n).sort().reduce((a, s) => a === null || n[s] > n[a] ? s : a, null);
-}
-/** the pilot island and why: how 'parent' (settings.showIsl), 'child' (the child used the switch there, so it never
-    moves by itself) or 'auto'. subj null: no island for the run. noParent: the "Automatic" choice of the parent card.
-    An island counts only with packs a run can use (times tables alone always fight) */
+/** 2.11: the looks the parent turned off, as stored (rawOff), and in effect (looksOff: Schatzräume also off without rooms.js) */
+const rawOff = () => { const st = cur.prog.settings, all = st.showLock === true; return { run: all || st.noRun === true, room: all || st.noRoom === true }; };
+const looksOff = () => { const o = rawOff(); if (!roomsOn()) o.room = true; return o; };
+/** 2.9: the child's pick on an island: 'run', 'room' or 'arena'; a look that is off (2.11: by the parent) is Kampf */
+const pickOf = (sh, subj) => { const v = ownKey(sh, subj) ? sh[subj] : null, off = looksOff(); return v === 'run' && !off.run ? 'run' : v === 'room' && !off.room ? 'room' : 'arena'; };
+/** an island has the switch only with packs a run can use (times tables alone always fight) */
 const runPacks = s => typeof s === 'string' && packsOf(s).some(p => !Q.perfectPack(p));
-function runIslandOf(noParent) {
-  const st = cur.prog.settings, has = runPacks;
-  if (!noParent && has(st.showIsl)) return { subj: st.showIsl, how: 'parent' };
-  const used = Object.keys(showsOf()).filter(has).sort()[0];
-  return used ? { subj: used, how: 'child' } : { subj: autoIsland(), how: 'auto' };
-}
-function runIsland() { return runIslandOf().subj; }
 /** a developer test run (dev.js): the switch shows before the first win */
 const devRun = () => typeof sandbox !== 'undefined' && !!sandbox;
 /** a dated test of a pack on this island (times tables too, daily recaps never) within CHECK_DAYS: its date, else null */
@@ -577,17 +639,17 @@ function islandWon(subj) {
 /** the look for a fight on this island: { look: 'run'|'room'|'arena', show: the switch is shown, why: null|'off'|'lock'|'other'|'test'|'nowin',
     until: the test date, seen: (test lock) the switch would show without it, so the kid sees the lock line instead } */
 function runState(subj) {
-  const st = cur.prog.settings, kampf = why => ({ look: 'arena', show: false, why });
+  const kampf = why => ({ look: 'arena', show: false, why }), off = looksOff();
   if (typeof RN === 'undefined') return kampf('off'); // no run.js: Kampf everywhere
-  if (st.showLock === true) return kampf('lock');
-  if (!subj || subj !== runIsland()) return kampf('other');
+  if (off.run && off.room) return kampf('lock'); // the parent turned both looks off
+  if (!runPacks(subj)) return kampf('other'); // 2.11: every island with packs a run can use
   const until = testLock(subj); if (until) return Object.assign(kampf('test'), { until, seen: devRun() || islandWon(subj) });
   if (!devRun() && !islandWon(subj)) return kampf('nowin'); // a developer test run shows it at once
   return { look: pickOf(showsOf(), subj), show: true, why: null };
 }
-/** the kid switch "⚔️ Kampf | 🏃 Lauf | 🏰 Schatzräume" of an island. Tapping a side that is not selected stores it;
-    the selected side does nothing. "Neu!" on Lauf until the child picked a side once on this island (no key for it in
-    settings.show), on Schatzräume (2.9) until the child picked it once there (settings.roomTried) */
+/** the kid switch "⚔️ Kampf | 🏃 Lauf | 🏰 Schatzräume" of an island (2.11: only the looks that are on). Tapping a side that
+    is not selected stores it; the selected side does nothing. "Neu!" on Lauf until the child picked a side once on any island
+    (settings.show is empty), on Schatzräume (2.9) until the child picked it once anywhere (settings.roomTried is empty) */
 function lookSwitch(subj) {
   const st = cur.prog.settings, sh = showsOf(), on = pickOf(sh, subj), tried = plainObj(st.roomTried) ? st.roomTried : {};
   const pick = look => {
@@ -598,16 +660,17 @@ function lookSwitch(subj) {
   };
   const neu = () => [' ', el('span', { class: 'pill good neu' }, 'Neu!')]; // a new span per tab: one element cannot sit in two tabs
   const tab = (look, label, extra) => el('button', { class: 'ptab' + (look === on ? ' sel' : ''), role: 'tab', 'aria-selected': look === on ? 'true' : 'false', onclick: () => pick(look) }, label, extra);
-  return el('div', { class: 'ptabs look', role: 'tablist', 'aria-label': roomsOn() ? 'Kampf, Lauf oder Schatzräume' : 'Kampf oder Lauf' },
-    tab('arena', '⚔️ Kampf'), tab('run', '🏃 Lauf', ownKey(sh, subj) ? null : neu()),
-    roomsOn() ? tab('room', '🏰 Schatzräume', on === 'room' || ownKey(tried, subj) ? null : neu()) : null);
+  const off = looksOff(), names = ['Kampf', !off.run && 'Lauf', !off.room && 'Schatzräume'].filter(Boolean);
+  return el('div', { class: 'ptabs look', role: 'tablist', 'aria-label': names.slice(0, -1).join(', ') + ' oder ' + names[names.length - 1] },
+    tab('arena', '⚔️ Kampf'), off.run ? null : tab('run', '🏃 Lauf', Object.keys(sh).length ? null : neu()),
+    off.room ? null : tab('room', '🏰 Schatzräume', on === 'room' || Object.keys(tried).length ? null : neu()));
 }
 /** 2.9: the words of a look: the fight button, "Nochmal", the next one */
 const LOOKW = { arena: { btn: '⚔️ Kampf', again: '⚔️ Nochmal kämpfen', next: '⚔️ Nächster Kampf: ', ic: '⚔️' },
   run: { btn: '🏃 Lauf', again: '🏃 Nochmal laufen', next: '🏃 Nächster Lauf: ', ic: '🏃' },
   room: { btn: '🏰 Schatzraum', again: '🏰 Nochmal erkunden', next: '🏰 Nächster Schatzraum: ', ic: '🏰' } };
 const lookW = look => LOOKW[look] || LOOKW.arena;
-/** the parent's pace line: the last 7 days on the run island, runs against fights (fight kinds only, no times tables,
+/** the parent's pace line: the last 7 days on one island, runs and treasure rooms against fights (fight kinds only, no times tables,
     no Test-Check). Per minute = answers / minutes from start to end; per practice minute = answers / practice minutes */
 function runPace(subj, now) {
   const t0 = (now || Date.now()) - 7 * DAY, out = { run: { k: 0, n: 0, ms: 0, secs: 0 }, room: { k: 0, n: 0, ms: 0, secs: 0 }, arena: { k: 0, n: 0, ms: 0, secs: 0 } };
@@ -628,7 +691,7 @@ function runPace(subj, now) {
   return out;
 }
 /** a run is possible somewhere (Finish Line's avail): it does not change around test weeks */
-function runAvail() { return typeof RN !== 'undefined' && cur.prog.settings.showLock !== true && !!runIsland(); }
+function runAvail() { return typeof RN !== 'undefined' && !looksOff().run && subjects().some(runPacks); }
 /** the look of a fight plan: Kampf for the Test-Check, times tables and wherever runState says so */
 function lookFor(spec) {
   try {
@@ -1317,12 +1380,19 @@ function viewSubject() {
         el('div', { class: 'quests' }, mine.map(q => questRow(pk, q))),
         other.length ? el('details', { class: 'more-q' }, el('summary', null, `Weitere Abschnitte (${other.length})`), el('div', { class: 'quests' }, other.map(q => questRow(pk, q)))) : null] }));
   }
-  // basic knowledge: one card per pack
+  // basic knowledge: one card per pack (2.12: a big pack, such as the words 1001–2000 with 100 quests, shows its next
+  // open quests; the other open ones and the cleared ones fold away)
+  const bigQuests = (pk, qs) => {
+    if (qs.length <= 20) return el('div', { class: 'quests' }, qs.map(q => questRow(pk, q)));
+    const open = qs.filter(q => !Q.questState(pk, q).cleared), won = qs.filter(q => !open.includes(q));
+    const more = (t, list) => list.length ? el('details', { class: 'more-q' }, el('summary', null, `${t} (${list.length})`), el('div', { class: 'quests' }, list.map(q => questRow(pk, q)))) : null;
+    return el('div', null, el('div', { class: 'quests' }, open.slice(0, 10).map(q => questRow(pk, q))), more('Weitere Quests', open.slice(10)), more('Geschafft', won));
+  };
   for (const pk of packs.filter(pk => !pk.exam && !isDaily(pk))) {
     const qs = Q.questsOf(pk), done = qs.filter(q => Q.questState(pk, q).cleared).length;
     add(box, foldCard({ key: k('pk:' + pk.id), pic: facePic(packFace(pk), Q.perfectPack(pk) ? '✖️' : '📚'), title: pk.title,
       sub: `${Q.perfectPack(pk) ? 'Training' : 'Grundwissen'} · ${done}/${qs.length} Quests geschafft`, stats: numStats(packNums(pk)),
-      body: () => el('div', { class: 'quests' }, qs.map(q => questRow(pk, q))) }));
+      body: () => bigQuests(pk, qs) }));
   }
   // mistakes: one fight with the questions answered wrong last time, plus training for the mistake types
   const mist = allEntries().filter(x => subjectOf(x.pack) === subj && !drill(x) && inMistake(x) && Q.visible(x.pack, x.item)).length; // hidden questions are no open mistakes
@@ -1367,10 +1437,11 @@ function viewQuest() {
     el('h1', { class: 'spacer', style: 'font-size:1.2rem' }, q.title)));
   const sub = [isDaily(pack) ? '📅 ' + dayLabel(pack.daily.date) : null, pack.title !== q.title ? pack.title : null, ex && questInFocus(pack, q) ? `${ex.title} ${whenText(ex)}` : null].filter(Boolean).join(' · ');
   if (sub) add(box, el('p', { class: 'small muted' }, sub));
-  // 2.7 the run look: the switch on the pilot island (never on times tables); a test lock shows one line instead
+  // 2.7 the looks: the switch (2.11: on every island, never on times tables); a test lock shows one line instead, which names
+  // Schatzräume when the child picked it or the parent turned Lauf off (both off never gets here: that is the 'lock' state)
   const rs = runState(subj), tt = Q.perfectPack(pack), look = tt ? 'arena' : rs.look;
   if (!tt && rs.show) add(box, lookSwitch(subj));
-  else if (!tt && rs.why === 'test' && rs.seen) add(box, el('p', { class: 'small muted lookline' }, pickOf(showsOf(), subj) === 'room' ? 'Bis zum Test gibt es nur ⚔️ Kampf. Danach kannst du wieder 🏰 Schatzräume erkunden.' : 'Bis zum Test gibt es nur ⚔️ Kampf. Danach kannst du wieder 🏃 laufen.'));
+  else if (!tt && rs.why === 'test' && rs.seen) add(box, el('p', { class: 'small muted lookline' }, pickOf(showsOf(), subj) === 'room' || looksOff().run ? 'Bis zum Test gibt es nur ⚔️ Kampf. Danach kannst du wieder 🏰 Schatzräume erkunden.' : 'Bis zum Test gibt es nur ⚔️ Kampf. Danach kannst du wieder 🏃 laufen.'));
   // 2.9 Schatzräume: the quest is a dark map above the list; the list shows only the doors found there (and every
   // fight already played), the next-step button only a found door; no map (no canvas): everything as before
   const qm = !tt && look === 'room' ? questMap(pack, q, st, subj, () => paint()) : null;
@@ -2245,7 +2316,7 @@ function parentAppTab(box) {
   const used = storageBytes(), cap = 5 * 1048576, pct = Math.min(100, Math.round(100 * used / cap));
   add(box, foldCard({ key: '*par:store', pic: tileEl('💽'), title: 'Storage on this phone', sub: `${(used / 1048576).toFixed(1)} MB of about 5 MB used` + (pct >= 70 ? ' – getting full!' : ''),
     body: () => [el('div', { class: 'bar store' + (pct >= 70 ? ' full' : '') }, el('div', { style: `width:${Math.max(2, pct)}%` })),
-      el('p', { class: 'small' }, `${(used / 1048576).toFixed(1)} MB of about 5 MB used by the packs and progress of all profiles (the game graphics are stored separately).`),
+      el('p', { class: 'small' }, `${(used / 1048576).toFixed(1)} MB of about 5 MB used by the packs and progress of all profiles (the packs are stored compressed; the game graphics are stored separately).`),
       pct >= 70 ? el('p', { class: 'small', style: 'color:var(--bad)' }, 'Getting full: archive old daily recaps (in each child\'s tab, card "Packs and test dates") or remove packs of past tests. Download a backup first.') : null] }));
   add(box, foldCard({ key: '*par:profiles', pic: tileEl('👥'), title: 'Profiles', sub: meta.profiles.map(pr => pr.name).join(', ') || 'none',
     body: () => [meta.profiles.map(pr => el('div', { class: 'list-item' }, avatarEl(pr), el('div', { class: 'spacer' }, pr.name),
@@ -2379,33 +2450,34 @@ function parentKidTab(box) {
     } }));
   // 2.7: the run look and Goldsplitter (per child; "absent" = the default: Goldsplitter on, "3 von 8")
   const gsOn = !!G.gsplitOn(), GSC = Object.assign({ SET: 8, ON: true, LABEL: 'von' }, typeof G.GS === 'object' ? G.GS : null);
-  const rIsl = runIslandOf(), rLoaded = typeof RN !== 'undefined';
-  const rSub = !rLoaded ? null : st.showLock === true ? 'Run look locked' : rIsl.subj ? `Run island: ${rIsl.subj} (${{ parent: 'picked by you', child: 'picked by the child', auto: 'automatic' }[rIsl.how]})` : 'No run island';
-  add(box, foldCard({ key: 'par:run', pic: tileEl('🏃'), title: 'Run look and Goldsplitter', sub: [rSub, `Goldsplitter ${gsOn ? 'on' : 'off'}`].filter(Boolean).join(' · '),
+  const rLoaded = typeof RN !== 'undefined', lOff = looksOff(), isls = subjects().filter(runPacks); // not an island with times tables only
+  const looksOn = ['Kampf', rLoaded && !lOff.run && 'Lauf', rLoaded && !lOff.room && 'Schatzräume'].filter(Boolean);
+  const rSub = looksOn.length === 1 ? 'Kampf only' : 'Looks: ' + looksOn.join(', ');
+  add(box, foldCard({ key: 'par:run', pic: tileEl('🏰'), title: 'Kampf, Lauf, Schatzräume and Goldsplitter', sub: [rSub, `Goldsplitter ${gsOn ? 'on' : 'off'}`].join(' · '),
     body: () => {
       const out = [];
-      // the run part: which island, the lock, what the child can do now, and the pace of runs against fights
-      out.push(el('p', { class: 'small muted' }, 'Lauf is a new look for the same fights: between two questions the child runs, jumps and slides through a short stretch to the next bad guy (at most 20 seconds, a good run about 10; about 2 minutes more per fight of 10 questions), and the question appears when the hero arrives. The seconds left on the run clock come on top of that question\'s coin time. Coins, chests, stars and the 70 % rule are the same as in a fight; a coin never depends on jumping (it lies on the path). Schatzräume (treasure rooms) is a third look: the fight is a dark dungeon seen from above, one bad guy per room; the child explores it with a torch and walks into a bad guy to get his question (the same 20 second clock and bonus; at 0 seconds the hero is brought to the nearest bad guy). The quest itself is a dark map there too: one door per fight and the boss gate; a fight shows in the list once the child found its door (or played it), and the map remembers what was explored. No coins on the map: they come only from answers. Both are on one island only. From 3 days before a dated test on that island it goes back to fights until the test is over. Running time does not count as practice time.'));
+      // 2.11: the three looks, which ones the child may pick, what each island shows now, and the pace of each look
+      out.push(el('p', { class: 'small muted' }, 'Three looks for the same fights, with the same questions, coins, chests, stars and the 70 % rule. ⚔️ Kampf: the fight stage. 🏃 Lauf: between two questions the child runs, jumps and slides through a short stretch to the next bad guy (at most 20 seconds, a good run about 10; about 2 minutes more per fight of 10 questions); a coin never depends on jumping. 🏰 Schatzräume (treasure rooms): the fight is a dark dungeon seen from above, one bad guy per room; the child explores it with a torch and walks into a bad guy to get his question (the same 20 second clock). The quest is a dark map there too: one door per fight and the boss gate, and the map remembers what was explored. In Lauf and Schatzräume the seconds left on the clock come on top of that question\'s coin time, and the running time does not count as practice time.'),
+        el('p', { class: 'small muted' }, 'The child picks the look with the switch on the quest page of each island (Kampf until the child taps another one). The switch shows on an island after the first won fight there. Kampf only: from 3 days before a dated test on that island until the test is over, in the Test-Check and in the times tables.'));
       if (!rLoaded) out.push(el('p', { class: 'small', style: 'color:var(--bad)' }, 'The run look did not load (run.js is missing): fights only. Upload index.html and run.js again.'));
       else {
         if (!roomsOn()) out.push(el('p', { class: 'small', style: 'color:var(--bad)' }, 'Schatzräume did not load (rooms.js is missing): Kampf and Lauf only. Upload index.html and rooms.js again.'));
         else if (typeof QM === 'undefined') out.push(el('p', { class: 'small', style: 'color:var(--bad)' }, 'The quest map did not load (qmap.js is missing): Schatzräume shows the plain fight list. Upload index.html and qmap.js again.'));
         if (typeof PF === 'undefined') out.push(el('p', { class: 'small', style: 'color:var(--bad)' }, 'The platformer did not load (plat.js is missing): the hero runs the old short way by himself. Upload index.html and plat.js again.'));
-        const auto = runIslandOf(true), why = auto.how === 'child' ? 'picked by the child' : 'most questions without typing';
-        const isl = subjects().filter(runPacks); // not an island with times tables only (it never runs)
-        out.push(el('p', { class: 'small' }, 'Run island'),
-          el('select', { onchange: e => { if (e.target.value) Object.assign(st, { showIsl: e.target.value }); else delete st.showIsl; saveProg(); toast('Saved'); go('parent'); } },
-            el('option', { value: '', selected: rIsl.how !== 'parent' }, auto.subj ? `Automatic (${auto.subj}: ${why})` : 'Automatic (none yet)'),
-            isl.map(sj => el('option', { value: sj, selected: rIsl.how === 'parent' && rIsl.subj === sj }, sj))),
-          el('label', { class: 'row check' }, el('input', { type: 'checkbox', checked: st.showLock === true, onchange: e => {
-            if (e.target.checked) Object.assign(st, { showLock: true }); else delete st.showLock; saveProg(); toast('Saved'); go('parent');
-          } }), el('span', null, 'Lock: fights only (no run anywhere)')));
-        const rs = rIsl.subj ? runState(rIsl.subj) : null, dm = d => { const [, m, dd] = String(d).split('-'); return `${+dd}.${+m}.`; };
-        const now = st.showLock === true ? 'locked by you' : !rs ? 'no island has packs for the run yet'
-          : rs.why === 'test' ? `locked until after the test on ${dm(rs.until)}` : rs.why === 'nowin' ? `after the first won fight on ${rIsl.subj}`
-          : rs.show ? `the child can pick Lauf${roomsOn() ? ' or Schatzräume' : ''} on ${rIsl.subj} (${{ run: 'Lauf', room: 'Schatzräume' }[rs.look] || 'Kampf'} is picked)` : 'fights only';
-        out.push(el('p', { class: 'small' }, 'Now: ' + now));
-        if (rIsl.subj) out.push(el('p', { class: 'small' }, runPace(rIsl.subj).line));
+        // a tick per look; the old lock (showLock, both off) becomes the two flags at the first change
+        const tick = (k, label) => el('label', { class: 'row check' }, el('input', { type: 'checkbox', checked: !rawOff()[k], onchange: e => {
+          const o = Object.assign(rawOff(), { [k]: !e.target.checked }); delete st.showLock;
+          if (o.run) st.noRun = true; else delete st.noRun;
+          if (o.room) st.noRoom = true; else delete st.noRoom;
+          saveProg(); toast('Saved'); go('parent');
+        } }), el('span', null, label));
+        out.push(el('p', { class: 'small' }, 'Looks the child may pick (⚔️ Kampf is always there)'), tick('run', '🏃 Lauf'), ...(roomsOn() ? [tick('room', '🏰 Schatzräume')] : []));
+        const dm = d => { const [, m, dd] = String(d).split('-'); return `${+dd}.${+m}.`; }, nm = { run: 'Lauf', room: 'Schatzräume', arena: 'Kampf' };
+        const now = sj => { const rs = runState(sj); return rs.why === 'test' ? `Kampf only until after the test on ${dm(rs.until)}` : rs.why === 'nowin' ? 'the switch shows after the first won fight' : rs.show ? `${nm[rs.look]} picked` : 'Kampf only'; };
+        out.push(el('p', { class: 'small' }, 'Now'), looksOn.length === 1 ? el('p', { class: 'small' }, 'Kampf only on every island (Lauf and Schatzräume are off).')
+          : !isls.length ? el('p', { class: 'small' }, 'No island has packs for these looks yet.') : el('ul', { class: 'small' }, isls.map(sj => el('li', null, `${sj}: ${now(sj)}`))));
+        const paces = isls.map(sj => runPace(sj)).filter(p => p.run.k + p.room.k + p.arena.k);
+        if (paces.length) paces.forEach(p => out.push(el('p', { class: 'small' }, p.line))); else out.push(el('p', { class: 'small muted' }, 'No fights in the last 7 days.'));
       }
       const g = G.gs(), lab = st.gsLabel || GSC.LABEL;
       out.push(el('label', { class: 'row check' }, el('input', { type: 'checkbox', checked: gsOn, onchange: e => {
@@ -2738,7 +2810,7 @@ function restoreBackup() {
       const snap = {}; Object.keys(localStorage).filter(backupKey).forEach(k => { snap[k] = localStorage.getItem(k); });
       try {
         Object.keys(snap).forEach(k => localStorage.removeItem(k));
-        for (const [k, v] of Object.entries(b.data)) if (backupKey(k)) localStorage.setItem(k, v);
+        for (const [k, v] of Object.entries(b.data)) if (backupKey(k)) localStorage.setItem(k, zipFor(k, v)); // 2.12: an older backup's plain packs are stored compressed
       } catch (e) {
         Object.keys(localStorage).filter(backupKey).forEach(k => localStorage.removeItem(k));
         for (const [k, v] of Object.entries(snap)) localStorage.setItem(k, v);

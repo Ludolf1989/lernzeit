@@ -22,7 +22,7 @@ const QM = typeof RM === 'undefined' ? undefined : (() => {
       tree from the start at the bottom; the boss room is the farthest dead end; fight 1's room the nearest; about one
       side room per two fights; one or two extra corridors make loops (never into the boss room). Returns
       { t, cols, rows, rooms: [{x0, y0, w, h, role, i}], start, doors: [{i, tx, ty, fx, fy, sx, sy, bx, by, free}],
-        gate: { bars: [tile index], x, y, room } | null, torches: [{x, y}] } */
+        gate: { bars: [tile index], x, y, room } | null, torches: [{x, y}], props: [RM.propsOf] } */
   function layout(seed, nF, boss) {
     nF = Math.max(1, Math.floor(+nF || 1));
     const r = RM.prng(seed >>> 0), ri = (a, b) => a + Math.floor(r() * (b - a + 1));
@@ -108,8 +108,14 @@ const QM = typeof RM === 'undefined' ? undefined : (() => {
       for (let x = rr.x0; x < rr.x0 + rr.w; x++) if (tile(x, y) === WALL && tile(x, y + 1) === FLOOR && (!dr || Math.abs(x - dr.tx) > 1)) xs.push(x);
       if (xs.length) torches.push({ x: xs[Math.floor(r() * xs.length)] + 0.5, y: y + 0.5 });
     }
-    const sR = start.room;
-    return { t, cols, rows, rooms, start: { x: sR.x0 + Math.floor(sR.w / 2) + 0.5, y: sR.y0 + sR.h - 0.5 }, doors, gate, torches };
+    const sR = start.room, st = { x: sR.x0 + Math.floor(sR.w / 2) + 0.5, y: sR.y0 + sR.h - 0.5 };
+    // 2.12: cobwebs, bones and skulls (RM.propsOf: decoration only, own random numbers, so the plan stays the same);
+    // they keep clear of corridors, doors and what stands in front of them, plaques, signs, the gate and torches
+    const doorway = (x, y) => { for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const v = tile(x + dx, y + dy); if ((v === FLOOR || v === BARS) && !rooms.some(rr => inRoom(rr, x + dx, y + dy))) return true; } return false; };
+    const keep = doors.flatMap(d => [{ x: d.fx, y: d.fy }, { x: d.bx, y: d.by }].concat(d.sWall ? [{ x: d.sx, y: d.sy + 1 }] : [{ x: d.sx, y: d.sy }], d.free ? [{ x: d.tx + 0.5, y: d.ty + 0.5 }] : [])).concat(gate ? [{ x: gate.x, y: gate.y }] : []);
+    const wall = torches.concat(doors.filter(d => !d.free).map(d => ({ x: d.tx + 0.5, y: d.ty + 0.5 })), doors.filter(d => d.sWall).map(d => ({ x: d.sx, y: d.sy })));
+    const props = RM.propsOf ? RM.propsOf(seed >>> 0, t, cols, rooms, { doorway, keep, wall, start: st }) : [];
+    return { t, cols, rows, rooms, start: st, doors, gate, torches, props };
   }
   /** a plan's problems (tests): every door reachable before the gate opens, the boss only through it, all on the floor */
   function check(L) {
@@ -338,7 +344,7 @@ const QM = typeof RM === 'undefined' ? undefined : (() => {
       const s = st.s, Lf = st.cam.x - W / 2 / s - 1, Rt = st.cam.x + W / 2 / s + 1, Tp = st.cam.y - H * 0.5 / s - 2, Bt = st.cam.y + H * 0.5 / s + 2;
       cx.fillStyle = '#000'; cx.fillRect(0, 0, W, H);
       if (cache && !cache.skinTried && skin && skin.ready()) cache = null; // the pictures have loaded since: once more with them
-      if (!cache) { const on = !!(skin && skin.ready()); cache = RM.paintTiles(L.t, L.cols, L.rows, pal, o.seed >>> 0, on ? RM.tpxFor(L.cols, L.rows) : TPX, on ? skin : null); }
+      if (!cache) { const on = !!(skin && skin.ready()); cache = RM.paintTiles(L.t, L.cols, L.rows, pal, o.seed >>> 0, on ? RM.tpxFor(L.cols, L.rows) : TPX, on ? skin : null, L.props); }
       if (cache) {
         const x0 = Math.max(0, Math.floor(Lf)), y0 = Math.max(0, Math.floor(Tp)), x1 = Math.min(L.cols, Math.ceil(Rt)), y1 = Math.min(L.rows, Math.ceil(Bt)), q = cache.tpx || TPX;
         if (x1 > x0 && y1 > y0) { cx.imageSmoothingEnabled = true; cx.drawImage(cache, x0 * q, y0 * q, (x1 - x0) * q, (y1 - y0) * q, sx(x0), sy(y0), (x1 - x0) * s + 0.5, (y1 - y0) * s + 0.5); }

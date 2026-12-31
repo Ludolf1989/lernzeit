@@ -343,10 +343,14 @@ const ST = (() => {
       cx.closePath(); cx.fill(); cx.stroke(); cx.restore();
     } else if (f.kind === 'float') {
       cx.save(); cx.globalAlpha = Math.min(1, 2 - 2 * k);
-      cx.font = `900 ${Math.round(Hh * (f.big ? 0.15 : 0.11))}px system-ui, sans-serif`; cx.textAlign = 'center';
+      // 2.12: on the tall Lauf / Schatzräume screen the height alone made the text run off both sides: cap by the width too
+      let fs = Math.round(Math.min(Hh * (f.big ? 0.15 : 0.11), W * (f.big ? 0.1 : 0.08)));
+      cx.font = `900 ${fs}px system-ui, sans-serif`; cx.textAlign = 'center';
+      let tw = cx.measureText(f.text).width; const maxW = W * 0.92;
+      if (tw > maxW) { fs = Math.max(10, Math.floor(fs * maxW / tw)); cx.font = `900 ${fs}px system-ui, sans-serif`; tw = cx.measureText(f.text).width; }
       cx.lineWidth = 4; cx.strokeStyle = 'rgba(0,0,0,.7)'; cx.fillStyle = f.color;
-      const y = f.y * Hh - k * Hh * 0.18;
-      cx.strokeText(f.text, f.x * W, y); cx.fillText(f.text, f.x * W, y); cx.restore();
+      const y = f.y * Hh - k * Hh * 0.18, x0 = f.x * W, x = x0 >= 0 && x0 <= W ? Math.min(Math.max(x0, tw / 2 + 4), Math.max(tw / 2 + 4, W - tw / 2 - 4)) : x0; // a text placed on the screen stays on it
+      cx.strokeText(f.text, x, y); cx.fillText(f.text, x, y); cx.restore();
     } else if (f.kind === 'bubble') {
       const s = k < 0.15 ? k / 0.15 : 1, a = k > 0.75 ? (1 - k) / 0.25 : 1, x = f.x * W, y = f.y * Hh;
       cx.save(); cx.globalAlpha = a; cx.translate(x, y); cx.scale(s, s); cx.rotate(-0.12);

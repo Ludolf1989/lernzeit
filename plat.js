@@ -90,7 +90,10 @@ const PF = (() => {
     const out = { i, pits: [], gems: [], decor: [], kinds: [] };
     let x = x0, h = h0;
     const pick = list => list[Math.floor(r() * list.length) % list.length];
-    const flat = (n, deco) => { for (let k = 0; k < n; k++) { wd.fill(x, h); if (deco && k > 0 && k < n - 1 && r() < 0.35) out.decor.push({ kind: pick(['tree', 'bush', 'bush', 'flowers', 'flowers', 'rock']), x: x + 0.5, y: h }); x++; } };
+    // 2.12: a few rocks are dusty skulls and a few flowers old bones (by a hash of the spot: no extra random numbers, so
+    // the stretch stays the same)
+    const spooky = (kind, at) => kind === 'rock' && hash('sk' + seed + ':' + at) % 3 === 0 ? 'skull' : kind === 'flowers' && hash('bn' + seed + ':' + at) % 4 === 0 ? 'bones' : kind;
+    const flat = (n, deco) => { for (let k = 0; k < n; k++) { wd.fill(x, h); if (deco && k > 0 && k < n - 1 && r() < 0.35) out.decor.push({ kind: spooky(pick(['tree', 'bush', 'bush', 'flowers', 'flowers', 'rock']), x), x: x + 0.5, y: h }); x++; } };
     const gem = (gx, gy) => out.gems.push({ x: gx, y: gy, got: false });
     const pit = (n, lipH) => { const p = { x0: x, x1: x + n, h: lipH, falls: 0, bridge: false }; for (let k = 0; k < n; k++) { wd.cols.set(x, new Uint8Array(ROWS)); x++; } out.pits.push(p); return p; };
     const slab = (sx, top, n) => { for (let k = 0; k < n; k++) wd.set(sx + k, top - 1, ONE); };
@@ -269,7 +272,7 @@ const PF = (() => {
     return (ART.tiles = cv);
   }
   /** decor sprites (in tiles: w wide, h tall, drawn from the bottom centre) */
-  const DECOR = { tree: [2.2, 3.2], bush: [1.6, 0.9], flowers: [0.9, 0.5], rock: [1, 0.55] };
+  const DECOR = { tree: [2.2, 3.2], bush: [1.6, 0.9], flowers: [0.9, 0.5], rock: [1, 0.55], skull: [0.62, 0.52], bones: [1.0, 0.34] };
   function decorArt(kind) {
     if (ART[kind] !== undefined) return ART[kind];
     const d = DECOR[kind]; if (!d) return null;
@@ -295,6 +298,24 @@ const PF = (() => {
     } else if (kind === 'rock') {
       g.fillStyle = '#9aa0a8'; g.strokeStyle = '#666b74'; g.lineWidth = 2;
       g.beginPath(); g.moveTo(0, h); g.quadraticCurveTo(w * 0.1, h * 0.2, w * 0.5, h * 0.1); g.quadraticCurveTo(w * 0.95, h * 0.2, w, h); g.closePath(); g.fill(); g.stroke();
+    } else if (kind === 'skull') { // 2.12: a dusty skull by the path (decoration only)
+      const ink = '#6f6553'; g.lineWidth = Math.max(1.5, w * 0.05); g.strokeStyle = ink; g.fillStyle = '#e9e2cf';
+      g.beginPath(); g.ellipse(w * 0.5, h * 0.42, w * 0.4, h * 0.38, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+      g.beginPath(); g.rect(w * 0.3, h * 0.66, w * 0.4, h * 0.3); g.fill(); g.stroke();
+      g.fillStyle = '#c9bfa6'; g.beginPath(); g.ellipse(w * 0.62, h * 0.24, w * 0.14, h * 0.08, 0.3, 0, Math.PI * 2); g.fill();
+      g.fillStyle = '#3a332a';
+      for (const ex of [0.34, 0.66]) { g.beginPath(); g.ellipse(w * ex, h * 0.48, w * 0.1, h * 0.12, 0, 0, Math.PI * 2); g.fill(); }
+      g.beginPath(); g.moveTo(w * 0.5, h * 0.6); g.lineTo(w * 0.45, h * 0.7); g.lineTo(w * 0.55, h * 0.7); g.closePath(); g.fill();
+      g.lineWidth = Math.max(1, w * 0.03);
+      for (const tx of [0.4, 0.5, 0.6]) { g.beginPath(); g.moveTo(w * tx, h * 0.72); g.lineTo(w * tx, h * 0.94); g.stroke(); }
+    } else if (kind === 'bones') { // 2.12: two old bones in the grass
+      const bone = (cx, cy, len, ang, bw) => {
+        g.save(); g.translate(cx, cy); g.rotate(ang); g.fillStyle = '#e9e2cf'; g.strokeStyle = '#6f6553'; g.lineWidth = Math.max(1.2, bw * 0.18);
+        g.beginPath(); g.rect(-len / 2, -bw * 0.22, len, bw * 0.44); g.fill(); g.stroke();
+        for (const sx of [-len / 2, len / 2]) for (const sy of [-bw * 0.25, bw * 0.25]) { g.beginPath(); g.arc(sx, sy, bw * 0.4, 0, Math.PI * 2); g.fill(); g.stroke(); }
+        g.fillRect(-len / 2, -bw * 0.2, len, bw * 0.4); g.restore();
+      };
+      bone(w * 0.42, h * 0.62, w * 0.62, -0.18, h * 0.42); bone(w * 0.6, h * 0.7, w * 0.5, 0.32, h * 0.38);
     }
     return (ART[kind] = cv);
   }

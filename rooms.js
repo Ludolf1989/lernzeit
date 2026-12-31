@@ -44,6 +44,93 @@ const RM = (() => {
   const rm = () => { try { return !!(typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { return false; } };
   const hasDoc = () => typeof document !== 'undefined' && !!document && typeof document.createElement === 'function';
 
+  /* ---------------------------------------------------------------- props (2.12) */
+  /** decoration only (painted into the map picture, never in the way, never something to collect): cobwebs in the top
+      corners of rooms, old bones and dusty skulls by the walls. Their own random numbers, so the layout of a dungeon
+      stays the same with or without them. av: { doorway(x, y), keep: [{x, y}] floor things (bad guys, gems, door
+      fronts, signs), wall: [{x, y}] wall things (torches, doors, plaques), start: {x, y} }: props keep clear of all of
+      them; the start room gets cobwebs only. Used by the fight rooms and the quest map (qmap.js).
+      Returns [{ x, y (tile), kind: 'web' | 'bones' | 'skull', side?, v }] */
+  function propsOf(seed, t, cols, rooms, av) {
+    const r = prng(hash('props:' + seed)), out = [];
+    const at = (x, y) => t[y * cols + x];
+    const near = (x, y, list, d) => (list || []).some(p => Math.hypot(p.x - x, p.y - y) < d);
+    const busy = (x, y) => av.doorway(x, y) || near(x + 0.5, y + 0.5, av.keep, 1.4) || Math.hypot(x + 0.5 - av.start.x, y + 0.5 - av.start.y) < 2.2 ||
+      out.some(p => p.kind !== 'web' && Math.abs(p.x - x) + Math.abs(p.y - y) < 2);
+    for (const rr of rooms) {
+      const y = rr.y0 - 1;
+      for (const [x, side, wx] of [[rr.x0, 'l', rr.x0 - 1], [rr.x0 + rr.w - 1, 'r', rr.x0 + rr.w]]) {
+        if (r() < 0.55 && at(x, y) === WALL && at(wx, rr.y0) === WALL && at(wx, y) === WALL && !near(x + 0.5, y + 0.5, av.wall, 1.6)) out.push({ x, y: rr.y0, kind: 'web', side, v: r() });
+      }
+      if (rr.start || rr.role === 'start') continue;
+      const n = r() < 0.6 ? (r() < 0.25 ? 2 : 1) : 0;
+      const edge = [];
+      for (let yy = rr.y0; yy < rr.y0 + rr.h; yy++) for (let xx = rr.x0; xx < rr.x0 + rr.w; xx++) {
+        if (xx === rr.x0 || xx === rr.x0 + rr.w - 1 || yy === rr.y0 || yy === rr.y0 + rr.h - 1) edge.push([xx, yy]);
+      }
+      for (let k = 0, tries = 0; k < n && tries < 30; tries++) {
+        const [x, yy] = edge[Math.floor(r() * edge.length)];
+        if (at(x, yy) !== FLOOR || busy(x, yy)) continue;
+        out.push({ x, y: yy, kind: r() < 0.35 ? 'skull' : 'bones', v: r() }); k++;
+      }
+    }
+    return out;
+  }
+  /** paints the props into a map picture (T px per tile); a prop that is not known is skipped */
+  function paintProps(g, props, T) {
+    const ink = '#6f6553', bone = '#e9e2cf', shade = '#c9bfa6';
+    const boneAt = (cx, cy, len, ang, w) => {
+      g.save(); g.translate(cx, cy); g.rotate(ang);
+      g.fillStyle = bone; g.strokeStyle = ink; g.lineWidth = Math.max(1, w * 0.18);
+      const h = len / 2, kr = w * 0.42;
+      g.beginPath(); g.rect(-h, -w * 0.22, len, w * 0.44); g.fill(); g.stroke();
+      for (const sx of [-h, h]) for (const sy of [-kr * 0.6, kr * 0.6]) { g.beginPath(); g.arc(sx, sy, kr, 0, Math.PI * 2); g.fill(); g.stroke(); }
+      g.fillRect(-h, -w * 0.2, len, w * 0.4); // the stick over the knobs' outlines
+      g.restore();
+    };
+    const skullAt = (cx, cy, s, ang) => {
+      g.save(); g.translate(cx, cy); g.rotate(ang);
+      g.fillStyle = 'rgba(0,0,0,.22)'; g.beginPath(); g.ellipse(0, s * 0.42, s * 0.5, s * 0.14, 0, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = ink; g.lineWidth = Math.max(1, s * 0.06); g.fillStyle = bone;
+      g.beginPath(); g.ellipse(0, -s * 0.08, s * 0.42, s * 0.38, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+      g.beginPath(); g.rect(-s * 0.22, s * 0.16, s * 0.44, s * 0.2); g.fill(); g.stroke();
+      g.fillStyle = shade; g.beginPath(); g.ellipse(s * 0.12, -s * 0.22, s * 0.16, s * 0.1, 0.4, 0, Math.PI * 2); g.fill(); // dust
+      g.fillStyle = '#3a332a';
+      for (const ex of [-0.16, 0.16]) { g.beginPath(); g.ellipse(ex * s, -s * 0.02, s * 0.11, s * 0.13, 0, 0, Math.PI * 2); g.fill(); }
+      g.beginPath(); g.moveTo(0, s * 0.08); g.lineTo(-s * 0.05, s * 0.16); g.lineTo(s * 0.05, s * 0.16); g.closePath(); g.fill();
+      g.lineWidth = Math.max(1, s * 0.035); g.strokeStyle = ink;
+      for (const tx of [-0.11, 0, 0.11]) { g.beginPath(); g.moveTo(tx * s, s * 0.17); g.lineTo(tx * s, s * 0.34); g.stroke(); }
+      g.restore();
+    };
+    const webAt = (ax, ay, dir, R, v) => {
+      g.save(); g.strokeStyle = 'rgba(232,232,232,.5)'; g.lineWidth = Math.max(1, T * 0.022);
+      const ang = [0, 0.4, 0.8, 1.17, Math.PI / 2], pt = (a, rad) => [ax + dir * Math.cos(a) * rad, ay + Math.sin(a) * rad * 1.3];
+      g.beginPath(); for (const a of ang) { const [x, y] = pt(a, R); g.moveTo(ax, ay); g.lineTo(x, y); } g.stroke();
+      for (const f of [0.3, 0.55, 0.8, 1]) {
+        if (f === 1 && v < 0.5) continue; // some webs are smaller
+        g.beginPath();
+        for (let i = 0; i < ang.length; i++) {
+          const [x, y] = pt(ang[i], R * f);
+          if (!i) { g.moveTo(x, y); continue; }
+          const [mx, my] = pt((ang[i] + ang[i - 1]) / 2, R * f * 0.86); // sags inwards
+          g.quadraticCurveTo(mx, my, x, y);
+        }
+        g.stroke();
+      }
+      g.restore();
+    };
+    for (const p of props || []) {
+      if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+      const X = p.x * T, Y = p.y * T, v = +p.v || 0;
+      if (p.kind === 'web') webAt(p.side === 'r' ? X + T : X, Y - T * 0.88, p.side === 'r' ? -1 : 1, T * (0.8 + v * 0.3), v);
+      else if (p.kind === 'skull') { skullAt(X + T * (0.35 + v * 0.3), Y + T * 0.55, T * 0.46, (v - 0.5) * 0.7); if (v > 0.6) boneAt(X + T * 0.3, Y + T * 0.82, T * 0.36, 0.3, T * 0.1); }
+      else if (p.kind === 'bones') {
+        g.fillStyle = 'rgba(0,0,0,.18)'; g.beginPath(); g.ellipse(X + T / 2, Y + T * 0.62, T * 0.34, T * 0.12, 0, 0, Math.PI * 2); g.fill();
+        boneAt(X + T * 0.48, Y + T * 0.5, T * 0.46, -0.5 + v * 1.0, T * 0.12);
+        boneAt(X + T * 0.52, Y + T * 0.62, T * 0.38, 0.9 + v * 0.8, T * 0.11);
+      }
+    }
+  }
   /* ---------------------------------------------------------------- the dungeon */
   /** a dungeon of chambers for m bad guys plus the named one (boss: none, only him): one bad guy per chamber (up to
       10), so every walk is a search in the dark; the start chamber stays empty. Returns
@@ -144,7 +231,8 @@ const RM = (() => {
       const [cx0, cy0] = corners[Math.floor(r() * 4)];
       if (!doorway(cx0, cy0) && !near(cx0 + 0.5, cy0 + 0.5, foes, 1.2)) gems.push({ x: cx0 + 0.5, y: cy0 + 0.5, got: false });
     }
-    return { t, rooms, start: st0, foes, bars, door, torches, gems };
+    const props = propsOf(seed, t, COLS, rooms, { doorway, keep: foes.concat(gems), wall: torches, start: st0 });
+    return { t, rooms, start: st0, foes, bars, door, torches, gems, props };
   }
   const passable = (v, open) => v === FLOOR || (v === BARS && open);
   /** BFS steps from tile (sx, sy) over the floor of a cols x rows grid (bars count only when open); -1 = not reached */
@@ -312,9 +400,10 @@ const RM = (() => {
   const tpxFor = (cols, rows) => Math.max(TPX, Math.min(64, Math.floor(Math.sqrt(4.5e6 / Math.max(1, cols * rows)))));
   /** the floors and walls of a tile grid, drawn once into a picture (tpx pixels per tile); null without a canvas.
       Deep rock (no floor next to it) stays black; a soft shadow under every wall face. skin (skinOf, loaded): the
-      floors and wall faces from its pictures, the wall tops its wall picture darkened. The picture keeps .tpx and
+      floors and wall faces from its pictures, the wall tops its wall picture darkened. props (2.12, propsOf): painted
+      last. The picture keeps .tpx and
       .skinTried (it was painted with a loaded skin; then it is not painted again for it) */
-  function paintTiles(t, cols, rows, pal, seed, tpx, skin) {
+  function paintTiles(t, cols, rows, pal, seed, tpx, skin, props) {
     if (!hasDoc()) return null;
     const at = (x, y) => (x < 0 || y < 0 || x >= cols || y >= rows) ? WALL : t[y * cols + x];
     const fl = v => v === FLOOR || v === BARS;
@@ -376,6 +465,7 @@ const RM = (() => {
       const gr = g.createLinearGradient(0, y * T, 0, y * T + T * 0.35); gr.addColorStop(0, 'rgba(0,0,0,.35)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
       g.fillStyle = gr; g.fillRect(x * T, y * T, T, T * 0.35);
     }
+    if (props && props.length) try { paintProps(g, props, T); } catch (e) { /* decoration only: the map stays as it is */ }
     return cv;
   }
   /** a figure of the top view: its atlas frame (anchored at the feet) or its emoji; D = height in px */
@@ -805,7 +895,7 @@ const RM = (() => {
     let cache = null; const fogger = makeFog(COLS, ROWS);
     const mapCache = () => {
       if (cache && !cache.skinTried && skin && skin.ready()) cache = null; // the pictures have loaded since: once more with them
-      if (!cache) { const on = !!(skin && skin.ready()); cache = paintTiles(t, COLS, ROWS, pal, seed, on ? tpxFor(COLS, ROWS) : TPX, on ? skin : null); }
+      if (!cache) { const on = !!(skin && skin.ready()); cache = paintTiles(t, COLS, ROWS, pal, seed, on ? tpxFor(COLS, ROWS) : TPX, on ? skin : null, dg.props); }
       return cache;
     };
     const figure = (cx, lk, anim, X, Y, D, dir, alpha, tt) => paintFigure(cx, lk, anim, X, Y, D, dir, alpha, tt, st.still);
@@ -1039,7 +1129,7 @@ const RM = (() => {
   const api = {
     course, dungeon, check, bfs, lookOf, LOOKS, PAL, hash, prng, K, SIZE, COLS, ROWS,
     // 2.9 the quest map (qmap.js) shares these: tiles, walking, sight, dark, pad, keys and the painters
-    tiles: { WALL, FLOOR, BARS, DOOR }, passable, bfsOf, mover, sight, makeFog, makePad, applyKey, heldOf, paintTiles, skinOf, tpxFor, fitFont, paintFigure, paintTorch, paintGlint, paintMark, mix, clamp01, ease, lerp, rm, hasDoc,
+    tiles: { WALL, FLOOR, BARS, DOOR }, passable, bfsOf, mover, sight, makeFog, makePad, applyKey, heldOf, paintTiles, skinOf, tpxFor, propsOf, paintProps, fitFont, paintFigure, paintTorch, paintGlint, paintMark, mix, clamp01, ease, lerp, rm, hasDoc,
     dev: { auto: false, look: null }, // developer helpers (dev.js): autoplay and the look override
     test: { tiles: { WALL, FLOOR, BARS, DOOR }, inner: c => INNER.get(c) },
   };
