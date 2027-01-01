@@ -114,7 +114,7 @@ const QM = typeof RM === 'undefined' ? undefined : (() => {
     const doorway = (x, y) => { for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const v = tile(x + dx, y + dy); if ((v === FLOOR || v === BARS) && !rooms.some(rr => inRoom(rr, x + dx, y + dy))) return true; } return false; };
     const keep = doors.flatMap(d => [{ x: d.fx, y: d.fy }, { x: d.bx, y: d.by }].concat(d.sWall ? [{ x: d.sx, y: d.sy + 1 }] : [{ x: d.sx, y: d.sy }], d.free ? [{ x: d.tx + 0.5, y: d.ty + 0.5 }] : [])).concat(gate ? [{ x: gate.x, y: gate.y }] : []);
     const wall = torches.concat(doors.filter(d => !d.free).map(d => ({ x: d.tx + 0.5, y: d.ty + 0.5 })), doors.filter(d => d.sWall).map(d => ({ x: d.sx, y: d.sy })));
-    const props = RM.propsOf ? RM.propsOf(seed >>> 0, t, cols, rooms, { doorway, keep, wall, start: st }) : [];
+    const props = RM.propsOf ? RM.propsOf(seed >>> 0, t, cols, rooms, { doorway, keep, wall, torches, start: st }) : [];
     return { t, cols, rows, rooms, start: st, doors, gate, torches, props };
   }
   /** a plan's problems (tests): every door reachable before the gate opens, the boss only through it, all on the floor */
@@ -264,6 +264,7 @@ const QM = typeof RM === 'undefined' ? undefined : (() => {
     const st = { clock: 0, last: null, started: false, alive: true, raf: 0, saveAt: 0, moved: false, hint: null, fade: null, cam: { x: w.hero.x, y: w.hero.y }, W: 0, H: 0, dpr: 1, still: RM.rm(), gateT: w.news ? 0 : -1 };
     let cache = null; const fog = RM.makeFog(L.cols, L.rows);
     const skin = typeof RM.skinOf === 'function' ? RM.skinOf(o, o.subj) : null; // the room pictures of the world file, or null
+    const art = typeof RM.propArtOf === 'function' ? RM.propArtOf(o, o.subj, L.props) : null; // 2.13 the prop pictures, or null
     const dark = i => { const v = w.vis[i]; return v >= 1 ? 0 : w.seen[i] ? RM.K.DIM * (1 - v) : 1 - v; };
     for (const lk of [o.hero, o.boss && o.boss.look].concat((o.fights || []).map(f => f && f.foe))) try { if (lk && lk.url && typeof ST !== 'undefined' && ST.image) ST.image(lk.url); } catch (e) { /* only a preload */ }
     const hint = (text, ms) => { st.hint = { text, until: st.clock + (ms || 2200) }; };
@@ -343,8 +344,9 @@ const QM = typeof RM === 'undefined' ? undefined : (() => {
       st.cam.x += (w.hero.x - st.cam.x) * k; st.cam.y += (w.hero.y - st.cam.y) * k;
       const s = st.s, Lf = st.cam.x - W / 2 / s - 1, Rt = st.cam.x + W / 2 / s + 1, Tp = st.cam.y - H * 0.5 / s - 2, Bt = st.cam.y + H * 0.5 / s + 2;
       cx.fillStyle = '#000'; cx.fillRect(0, 0, W, H);
-      if (cache && !cache.skinTried && skin && skin.ready()) cache = null; // the pictures have loaded since: once more with them
-      if (!cache) { const on = !!(skin && skin.ready()); cache = RM.paintTiles(L.t, L.cols, L.rows, pal, o.seed >>> 0, on ? RM.tpxFor(L.cols, L.rows) : TPX, on ? skin : null, L.props); }
+      // the pictures have loaded since: once more with them
+      if (cache && ((!cache.skinTried && skin && skin.ready()) || (!cache.artTried && art && art.ready()))) cache = null;
+      if (!cache) { const on = !!(skin && skin.ready()); cache = RM.paintTiles(L.t, L.cols, L.rows, pal, o.seed >>> 0, on || art ? RM.tpxFor(L.cols, L.rows) : TPX, on ? skin : null, L.props, art); }
       if (cache) {
         const x0 = Math.max(0, Math.floor(Lf)), y0 = Math.max(0, Math.floor(Tp)), x1 = Math.min(L.cols, Math.ceil(Rt)), y1 = Math.min(L.rows, Math.ceil(Bt)), q = cache.tpx || TPX;
         if (x1 > x0 && y1 > y0) { cx.imageSmoothingEnabled = true; cx.drawImage(cache, x0 * q, y0 * q, (x1 - x0) * q, (y1 - y0) * q, sx(x0), sy(y0), (x1 - x0) * s + 0.5, (y1 - y0) * s + 0.5); }

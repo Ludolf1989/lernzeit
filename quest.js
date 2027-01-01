@@ -196,33 +196,90 @@ const Q = (() => {
     return { pack, q, f: fid ? q.fights.find(x => x.id === fid) || null : null };
   }
 
-  /* ---------------------------------------------------------------- time per question (seconds; the coin's time) */
-  /** seconds for the coin. mode: the form shown now (vocab mc/one/all, sentence tiles/typed). item.time from the pack
-      wins; for vocab and sentence it may be { mode: seconds }, and a plain number there is only a minimum. */
+  /* ---------------------------------------------------------------- 2.13: level, coin and time per question
+     level 1-5 (1 = quick recognition, 5 = a long translation) from the kind of question and the form shown now
+     (vocab mc/one/all, sentence tiles/typed). A pack may set item.level (a number, or { mode: level }); else a boss
+     question ("more") and a question in the foreign-language direction (dir) are one level harder than the formula.
+     The coin is COIN[level] (1/4 ... 3 coins; 1 coin = 1 point). The time is reading + typing or tapping + THINK[level],
+     in whole seconds (no more rounding up to 5). item.time from the pack wins (for vocab and sentence a plain number is
+     only a minimum, as before). The child's factor on the parent page comes on top (game.js). */
+  const COIN = [0, 0.25, 0.5, 1, 2, 3], THINK = [0, 2, 3, 5, 7, 10];
+  const sl = s => String(s == null ? '' : s).length;
+  const rd = s => sl(s) / 15;   // reading: about 15 letters a second
+  const ty = s => sl(s) / 2;    // typing on a phone: about 2 letters a second
+  const bare = s => String(s || '').replace(/\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
+  const nWords = s => String(s || '').trim().split(/\s+/).filter(Boolean).length;
+  function baseLevel(item, mode) {
+    const a0 = (item.answers || [])[0];
+    switch (item.type) {
+      case 'vocab': return mode === 'mc' ? 1 : mode === 'all' ? 3 : 2;
+      case 'choice': return Array.isArray(item.answer) ? 3 : (item.options || []).length <= 2 || sl(item.prompt) + sl(item.context) <= 40 ? 1 : 2;
+      case 'kasus': return 2;
+      case 'typed': return sl(a0) <= 12 ? 2 : 3;
+      case 'cloze': { const n = (item.answers || []).length; return n <= 1 ? 2 : n === 2 ? 3 : 4; }
+      case 'fix': return 3;
+      case 'sentence': { const w = nWords(a0); return mode === 'tiles' ? (w <= 6 ? 3 : 4) : (w <= 6 ? 4 : 5); }
+      case 'dictation': return sl(a0) <= 12 ? 2 : 3;
+      case 'num': return sl(item.prompt) > 80 ? 3 : 2;
+      case 'order': return (item.seq || []).length <= 4 ? 2 : 3;
+      default: return 2;
+    }
+  }
+  function itemLevel(item, mode) {
+    const L = item.level, fit = v => Math.max(1, Math.min(5, Math.round(+v) || 1));
+    if (L && typeof L === 'object') { if (L[mode] != null) return fit(L[mode]); }
+    else if (L != null) return fit(L);
+    // a pack's own long time says the question is hard: 30 s or more at least level 3, 60 s or more at least 4
+    const t = item.time && typeof item.time === 'object' ? item.time[mode] : item.time, floor = +t >= 60 ? 4 : +t >= 30 ? 3 : 1;
+    return Math.min(5, Math.max(floor, baseLevel(item, mode) + (item.more ? 1 : 0) + (item.dir ? 1 : 0)));
+  }
+  /** the form a question will most likely be shown in (for sums before it is drawn: the VS screen). app.js decides the real one */
+  function guessMode(item, rec, pack) {
+    const box = (rec && rec.box) || 0;
+    if (item.type === 'vocab') return box === 0 ? 'mc' : box >= 4 && (item.meanings || []).length > 1 && !(pack && pack.meanings === 'one') ? 'all' : 'one';
+    if (item.type === 'sentence') return item.tiles !== false && (item.latin || item.tiles === true) && box < 2 ? 'tiles' : 'typed';
+    return undefined;
+  }
+  /** the coin a question pays right in time: 0.25, 0.5, 1, 2 or 3 */
+  const coinOf = (item, mode) => COIN[itemLevel(item, mode)];
+  /** seconds for the coin. mode: the form shown now (vocab mc/one/all, sentence tiles/typed) */
   function itemTime(item, mode) {
-    const f = formula(item, mode), t = item.time, clamp = v => Math.max(5, Math.min(240, +v || 0));
+    const f = formula(item, mode), t = item.time, clamp = v => Math.max(4, Math.min(240, +v || 0));
     if (t && typeof t === 'object') return t[mode] ? clamp(t[mode]) : f;
     if (t) return item.type === 'vocab' || item.type === 'sentence' ? Math.max(clamp(t), f) : clamp(t);
     return f;
   }
   function formula(item, mode) {
-    const len = s => String(s || '').length;
+    const th = THINK[itemLevel(item, mode)], a0 = (item.answers || [])[0], ctxT = rd(item.context);
     let t;
     switch (item.type) {
-      case 'choice': t = 12 + len(item.prompt) / 25 + (Array.isArray(item.answer) ? 10 : 0); break;
-      case 'kasus': t = 20; break;
-      case 'vocab': t = mode === 'mc' ? 12 : mode === 'all' ? 15 + 8 * (item.meanings || []).length : 20; break;
-      case 'typed': t = 15 + 1.2 * len((item.answers || [])[0]); break;
-      case 'cloze': t = 10 + (item.answers || []).reduce((a, g) => a + 6 + 1.2 * len(g[0]), 0); break;
-      case 'fix': t = 25 + len(item.wrong) / 2; break;
-      case 'sentence': { const a = (item.answers || [])[0]; t = mode === 'tiles' ? 15 + 2.5 * String(a || '').split(/\s+/).length : 20 + 1.3 * len(a); break; }
-      case 'dictation': t = 15 + 1.5 * len((item.answers || [])[0]); break;
-      case 'num': t = 20 + len(item.prompt) / 15; break;
-      case 'order': t = 10 + 7 * (item.seq || []).length; break;
-      case 'numline': t = item.mode === 'place' ? 20 : 25; break;
-      default: t = 20;
+      case 'vocab': {
+        const ms = (item.meanings || []).map(bare).filter(Boolean), short = ms.reduce((a, m) => (!a || m.length < a.length ? m : a), '');
+        // mc: 4 options, each about as long as this card's meanings: skimmed for the match (40 letters a second, at most 4 s)
+        t = mode === 'mc' ? 2.5 + rd(item.term) + Math.min(4, 4 * sl(ms.join(', ')) / 40) : mode === 'all' ? 2 + rd(item.term) + ty(ms.join(', ')) : 2 + rd(item.term) + ty(short);
+        break;
+      }
+      case 'choice': {
+        const oc = (item.options || []).reduce((a, o) => a + sl(o), 0);
+        t = 1 + rd(item.prompt) + ctxT + oc / (Array.isArray(item.answer) ? 15 : 20);
+        break;
+      }
+      case 'kasus': t = 1 + rd(item.sentence) + 5; break; // two picks: the case (of 6) and the number
+      case 'typed': t = 1 + rd(item.prompt) + ctxT + ty(a0); break;
+      case 'cloze': t = 1 + rd(item.prompt) + rd(item.text) + ctxT + (item.answers || []).reduce((a, g) => a + 1 + ty((g || [])[0]), 0); break;
+      case 'fix': t = 1 + rd(item.latin) + rd(item.prompt) + rd(item.wrong) + 7; break;
+      case 'sentence': {
+        const lead = 1 + rd(item.latin || item.prompt) + ctxT;
+        t = mode === 'tiles' ? lead + 1.2 * (nWords(a0) + (item.extra || []).length) : lead + ty(a0);
+        break;
+      }
+      case 'dictation': t = 3 + 1.2 * ty(a0); break;
+      case 'num': t = 10 + rd(item.prompt); break;
+      case 'order': t = 2 + rd(item.prompt) + 2 * (item.seq || []).length; break;
+      case 'numline': t = item.mode === 'place' ? 10 : 13; break;
+      default: t = 10;
     }
-    return Math.min(180, Math.ceil(t / 5) * 5);
+    return Math.max(4, Math.min(180, Math.ceil(t + th - 1e-9)));
   }
 
   /* ---------------------------------------------------------------- hero ladder: hero n costs 5·n·(n−1) coins on that island */
@@ -248,7 +305,7 @@ const Q = (() => {
   /** rematch / mistakes fights: a stable bad guy per fight id */
   const foeOf = seed => { const l = G.roster('bad'); return l.length ? l[hash(seed) % l.length] : null; };
 
-  return { perfectPack, coinKey, coinToday, fightsOf, questsOf, questState, bossIds, rematches, lostFights, find, doneRec, openOf, openIds, isBack, isLost, coinsLeft, fightRec, bossRec, fkey, itemTime,
+  return { perfectPack, coinKey, coinToday, fightsOf, questsOf, questState, bossIds, rematches, lostFights, find, doneRec, openOf, openIds, isBack, isLost, coinsLeft, fightRec, bossRec, fkey, itemTime, itemLevel, coinOf, guessMode, COIN,
     heroCost, heroRank, letterOf, sceneFor, foeFor, bossFor, foeOf, visible, hasDir, dirOn, hash, MAXF, BOSS_N,
     chestKey, isChest, prizeWon, chestsLeft };
 })();

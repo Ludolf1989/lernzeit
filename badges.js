@@ -306,7 +306,7 @@ const B = (() => {
       if (locked && d.kind !== 'moment') {
         const p = progress(d, subj);
         add(box, el('div', { class: 'bar' }, el('div', { style: `width:${Math.round(100 * Math.min(1, p.need ? p.have / p.need : 0))}%` })),
-          el('p', { class: 'small' }, `${LABEL[d.stat]}: ${p.have} of ${p.need}`));
+          el('p', { class: 'small' }, `${LABEL[d.stat]}: ${/oins$/.test(d.stat) && typeof G.fmtCoin === 'function' ? G.fmtCoin(p.have) : p.have} of ${p.need}`)); // 2.13: coins in quarters
       }
       // "Start bonus" only for a sticker of the paid first scan that has points of its own (b.at: set right after that
       // scan; a later catalogue wave or a repair finds stickers after it and pays nothing). Locked: no price tags

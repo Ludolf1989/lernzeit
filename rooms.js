@@ -3,7 +3,7 @@
    the hero, a chamber lights up when he steps in, what he has seen stays visible (dimmer). One bad guy per question;
    the named bad guy waits behind a barred door that opens for the last question. The child steers with the pad (or
    the arrow keys); walking into a bad guy starts his question on the side-view duel floor, as in Lauf. At most 20 s
-   from one bad guy to the next: the seconds left are the next question's bonus time (game.js); at 20 s he is brought
+   from one bad guy to the next: 1 s per 3 s left is the next question's bonus time, at most 3 s (game.js, 2.13); at 20 s he is brought
    to the nearest bad guy he has not met yet, without a bonus.
    The course has the platformer's interface (plat: true), so game.js runs its Lauf show (SHOWS.plat) unchanged:
    approach, arrive, poof, runOff, drop, keep, openGate, finale, sign, lootX, bonus, gems, legs, arrived, layer.
@@ -48,9 +48,11 @@ const RM = (() => {
   /** decoration only (painted into the map picture, never in the way, never something to collect): cobwebs in the top
       corners of rooms, old bones and dusty skulls by the walls. Their own random numbers, so the layout of a dungeon
       stays the same with or without them. av: { doorway(x, y), keep: [{x, y}] floor things (bad guys, gems, door
-      fronts, signs), wall: [{x, y}] wall things (torches, doors, plaques), start: {x, y} }: props keep clear of all of
-      them; the start room gets cobwebs only. Used by the fight rooms and the quest map (qmap.js).
-      Returns [{ x, y (tile), kind: 'web' | 'bones' | 'skull', side?, v }] */
+      fronts, signs), wall: [{x, y}] wall things (torches, doors, plaques), torches: those of them that are torches (2.13,
+      optional), start: {x, y} }: props keep clear of all of
+      them; the start room gets cobwebs only. Used by the fight rooms and the quest map (qmap.js). 2.13: 'wall', a spot
+      on the wall face above some rooms for a picture of the world file (painted only with such pictures).
+      Returns [{ x, y (tile), kind: 'web' | 'bones' | 'skull' | 'wall', side?, v }] */
   function propsOf(seed, t, cols, rooms, av) {
     const r = prng(hash('props:' + seed)), out = [];
     const at = (x, y) => t[y * cols + x];
@@ -74,10 +76,25 @@ const RM = (() => {
         out.push({ x, y: yy, kind: r() < 0.35 ? 'skull' : 'bones', v: r() }); k++;
       }
     }
+    // 2.13: a wall spot above some rooms (never the start room), its own random numbers so the props above stay as in
+    // 2.12; a wall face tile away from the corners, corridors and their walls, beside a torch at most (av.torches: the
+    // torches among av.wall), two tiles from doors and plaques
+    const rw = prng(hash('wall-props:' + seed)), tor = Array.isArray(av.torches) ? av.torches : [], other = (av.wall || []).filter(w => !tor.includes(w));
+    for (const rr of rooms) {
+      if (rr.start || rr.role === 'start' || rw() >= 0.85) continue;
+      const y = rr.y0 - 1, xs = [];
+      for (let x = rr.x0 + 1; x < rr.x0 + rr.w - 1; x++) {
+        if (at(x, y) === WALL && at(x - 1, y) === WALL && at(x + 1, y) === WALL && at(x, rr.y0) === FLOOR && !av.doorway(x, rr.y0) &&
+          !near(x + 0.5, y + 0.5, tor, 0.9) && !near(x + 0.5, y + 0.5, other, 1.6)) xs.push(x);
+      }
+      if (xs.length) out.push({ x: xs[Math.floor(rw() * xs.length)], y, kind: 'wall', v: rw() });
+    }
     return out;
   }
-  /** paints the props into a map picture (T px per tile); a prop that is not known is skipped */
-  function paintProps(g, props, T) {
+  /** paints the props into a map picture (T px per tile); a prop that is not known is skipped. art (2.13, propArtOf):
+      the pictures of the world file for the floor and wall spots; a spot without a loaded picture: bones and skulls
+      are drawn, a wall spot stays empty */
+  function paintProps(g, props, T, art) {
     const ink = '#6f6553', bone = '#e9e2cf', shade = '#c9bfa6';
     const boneAt = (cx, cy, len, ang, w) => {
       g.save(); g.translate(cx, cy); g.rotate(ang);
@@ -119,9 +136,20 @@ const RM = (() => {
       }
       g.restore();
     };
-    for (const p of props || []) {
-      if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
-      const X = p.x * T, Y = p.y * T, v = +p.v || 0;
+    const pic = (a, cx, by, maxW, maxH) => { // a picture standing on (cx, by), fitted into maxW x maxH
+      let h = maxH, w = h * a.ar; if (w > maxW) { w = maxW; h = w / a.ar; }
+      g.drawImage(a.img, cx - w / 2, by - h, w, h);
+    };
+    (props || []).forEach((p, i) => {
+      if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) return;
+      const X = p.x * T, Y = p.y * T, v = +p.v || 0, a = art && typeof art.of === 'function' ? art.of(i) : null;
+      if (p.kind === 'wall') { if (a) pic(a, X + T / 2, Y + T * 0.84, T * 0.8, T * 0.7); return; } // on the wall face
+      if (a && (p.kind === 'skull' || p.kind === 'bones')) { // a picture on the floor: a soft shadow, then the picture
+        const f = Math.min(1.05, 0.5 + 0.3 * a.ht), cx0 = X + T * (0.4 + v * 0.2);
+        g.fillStyle = 'rgba(0,0,0,.2)'; g.beginPath(); g.ellipse(cx0, Y + T * 0.88, T * 0.3 * f, T * 0.09 * f, 0, 0, Math.PI * 2); g.fill();
+        pic(a, cx0, Y + T * 0.9, T * f, T * f);
+        return;
+      }
       if (p.kind === 'web') webAt(p.side === 'r' ? X + T : X, Y - T * 0.88, p.side === 'r' ? -1 : 1, T * (0.8 + v * 0.3), v);
       else if (p.kind === 'skull') { skullAt(X + T * (0.35 + v * 0.3), Y + T * 0.55, T * 0.46, (v - 0.5) * 0.7); if (v > 0.6) boneAt(X + T * 0.3, Y + T * 0.82, T * 0.36, 0.3, T * 0.1); }
       else if (p.kind === 'bones') {
@@ -129,7 +157,7 @@ const RM = (() => {
         boneAt(X + T * 0.48, Y + T * 0.5, T * 0.46, -0.5 + v * 1.0, T * 0.12);
         boneAt(X + T * 0.52, Y + T * 0.62, T * 0.38, 0.9 + v * 0.8, T * 0.11);
       }
-    }
+    });
   }
   /* ---------------------------------------------------------------- the dungeon */
   /** a dungeon of chambers for m bad guys plus the named one (boss: none, only him): one bad guy per chamber (up to
@@ -231,7 +259,7 @@ const RM = (() => {
       const [cx0, cy0] = corners[Math.floor(r() * 4)];
       if (!doorway(cx0, cy0) && !near(cx0 + 0.5, cy0 + 0.5, foes, 1.2)) gems.push({ x: cx0 + 0.5, y: cy0 + 0.5, got: false });
     }
-    const props = propsOf(seed, t, COLS, rooms, { doorway, keep: foes.concat(gems), wall: torches, start: st0 });
+    const props = propsOf(seed, t, COLS, rooms, { doorway, keep: foes.concat(gems), wall: torches, torches, start: st0 });
     return { t, rooms, start: st0, foes, bars, door, torches, gems, props };
   }
   const passable = (v, open) => v === FLOOR || (v === BARS && open);
@@ -380,6 +408,40 @@ const RM = (() => {
       return { name, floor, wall, ready: () => ok(floor.img) && ok(wall.img) };
     } catch (e) { return null; }
   }
+  /* 2.13 the picture props of the private world file ("props": { "wall": [...], "floor": [...], "lauf": [...] }, each
+     { src, w, h (px), ht (height in tiles), looks? }): the owner's picks. A look gets the pictures without "looks" and
+     those that list it */
+  function propList(o, kind, name) {
+    try {
+      const all = o && o.props; if (!all || typeof all !== 'object' || typeof o.src !== 'function') return [];
+      const vs = own.call(all, kind) && Array.isArray(all[kind]) ? all[kind] : [];
+      return vs.filter(p => p && typeof p.src === 'string' && +p.w > 0 && +p.h > 0 && (!Array.isArray(p.looks) || p.looks.includes(name)));
+    } catch (e) { return []; }
+  }
+  /** the pictures for a map's props (propsOf): every bones, skull and wall spot gets one of its kind (floor or wall),
+      in order and not twice while the list lasts; cobwebs stay drawn. Only the chosen pictures are loaded.
+      Returns { of(i): { img, ar, ht } of prop i when loaded (else null), ready(): all chosen ones loaded or failed,
+      any } or null without pictures for this look */
+  function propArtOf(o, subj, props) {
+    try {
+      const name = (api.dev && api.dev.look && own.call(PAL, api.dev.look) && api.dev.look) || lookOf(subj);
+      const L = { floor: propList(o, 'floor', name), wall: propList(o, 'wall', name) };
+      if (!L.floor.length && !L.wall.length) return null;
+      const used = { floor: new Set(), wall: new Set() }, art = [];
+      (props || []).forEach((p, i) => {
+        const kind = p && (p.kind === 'wall' ? 'wall' : (p.kind === 'bones' || p.kind === 'skull') ? 'floor' : null);
+        const vs = kind ? L[kind] : null; if (!vs || !vs.length) return;
+        let k = Math.floor((+p.v || 0) * 7919) % vs.length;
+        for (let n = 0; n < vs.length && used[kind].has(k); n++) k = (k + 1) % vs.length;
+        used[kind].add(k);
+        const url = o.src(vs[k].src), img = url ? imageOf(url) : null;
+        if (img) art[i] = { img, ar: vs[k].w / vs[k].h, ht: Math.max(0.3, Math.min(3, +vs[k].ht || 1)) };
+      });
+      const any = art.some(Boolean);
+      if (!any) return null;
+      return { any, of: i => { const a = art[i]; return a && a.img.complete && a.img.naturalWidth > 0 ? a : null; }, ready: () => art.every(a => !a || a.img.complete) };
+    } catch (e) { return null; }
+  }
   /** a repeating fill of a room picture at k px per map tile (sy < 1 squashes it: the duel floor); null without a canvas */
   function skinPattern(g, part, k, sy) {
     if (!hasDoc() || !part || !g || typeof g.createPattern !== 'function') return null;
@@ -401,9 +463,10 @@ const RM = (() => {
   /** the floors and walls of a tile grid, drawn once into a picture (tpx pixels per tile); null without a canvas.
       Deep rock (no floor next to it) stays black; a soft shadow under every wall face. skin (skinOf, loaded): the
       floors and wall faces from its pictures, the wall tops its wall picture darkened. props (2.12, propsOf): painted
-      last. The picture keeps .tpx and
-      .skinTried (it was painted with a loaded skin; then it is not painted again for it) */
-  function paintTiles(t, cols, rows, pal, seed, tpx, skin, props) {
+      last, with art (2.13, propArtOf) their pictures. The picture keeps .tpx,
+      .skinTried (it was painted with a loaded skin; then it is not painted again for it) and .artTried (the same for
+      the prop pictures) */
+  function paintTiles(t, cols, rows, pal, seed, tpx, skin, props, art) {
     if (!hasDoc()) return null;
     const at = (x, y) => (x < 0 || y < 0 || x >= cols || y >= rows) ? WALL : t[y * cols + x];
     const fl = v => v === FLOOR || v === BARS;
@@ -412,7 +475,7 @@ const RM = (() => {
     const T = tpx, hs = T / 2;
     const on = !!(skin && skin.ready && skin.ready());
     const pf = on ? skinPattern(g, skin.floor, T) : null, pw = on ? skinPattern(g, skin.wall, T) : null, sk = pf && pw;
-    cv.tpx = T; cv.skinTried = on;
+    cv.tpx = T; cv.skinTried = on; cv.artTried = !!(art && typeof art.ready === 'function' && art.ready());
     const floorTile = (X, Y, hh) => {
       if (sk) { g.fillStyle = pf; g.fillRect(X, Y, T, T); return; }
       g.fillStyle = pal.mortar; g.fillRect(X, Y, T, T);
@@ -465,7 +528,7 @@ const RM = (() => {
       const gr = g.createLinearGradient(0, y * T, 0, y * T + T * 0.35); gr.addColorStop(0, 'rgba(0,0,0,.35)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
       g.fillStyle = gr; g.fillRect(x * T, y * T, T, T * 0.35);
     }
-    if (props && props.length) try { paintProps(g, props, T); } catch (e) { /* decoration only: the map stays as it is */ }
+    if (props && props.length) try { paintProps(g, props, T, art); } catch (e) { /* decoration only: the map stays as it is */ }
     return cv;
   }
   /** a figure of the top view: its atlas frame (anchored at the feet) or its emoji; D = height in px */
@@ -892,10 +955,12 @@ const RM = (() => {
 
     /* -------------------------------------------- drawing: the top view */
     const skin = skinOf(o, subj); // the room pictures of the world file, or null (code stones)
+    const art = propArtOf(o, subj, dg.props); // 2.13 the prop pictures of the world file, or null (drawn props)
     let cache = null; const fogger = makeFog(COLS, ROWS);
     const mapCache = () => {
-      if (cache && !cache.skinTried && skin && skin.ready()) cache = null; // the pictures have loaded since: once more with them
-      if (!cache) { const on = !!(skin && skin.ready()); cache = paintTiles(t, COLS, ROWS, pal, seed, on ? tpxFor(COLS, ROWS) : TPX, on ? skin : null, dg.props); }
+      // the pictures have loaded since: once more with them
+      if (cache && ((!cache.skinTried && skin && skin.ready()) || (!cache.artTried && art && art.ready()))) cache = null;
+      if (!cache) { const on = !!(skin && skin.ready()); cache = paintTiles(t, COLS, ROWS, pal, seed, on || art ? tpxFor(COLS, ROWS) : TPX, on ? skin : null, dg.props, art); }
       return cache;
     };
     const figure = (cx, lk, anim, X, Y, D, dir, alpha, tt) => paintFigure(cx, lk, anim, X, Y, D, dir, alpha, tt, st.still);
@@ -1129,7 +1194,7 @@ const RM = (() => {
   const api = {
     course, dungeon, check, bfs, lookOf, LOOKS, PAL, hash, prng, K, SIZE, COLS, ROWS,
     // 2.9 the quest map (qmap.js) shares these: tiles, walking, sight, dark, pad, keys and the painters
-    tiles: { WALL, FLOOR, BARS, DOOR }, passable, bfsOf, mover, sight, makeFog, makePad, applyKey, heldOf, paintTiles, skinOf, tpxFor, propsOf, paintProps, fitFont, paintFigure, paintTorch, paintGlint, paintMark, mix, clamp01, ease, lerp, rm, hasDoc,
+    tiles: { WALL, FLOOR, BARS, DOOR }, passable, bfsOf, mover, sight, makeFog, makePad, applyKey, heldOf, paintTiles, skinOf, tpxFor, propsOf, paintProps, propArtOf, fitFont, paintFigure, paintTorch, paintGlint, paintMark, mix, clamp01, ease, lerp, rm, hasDoc,
     dev: { auto: false, look: null }, // developer helpers (dev.js): autoplay and the look override
     test: { tiles: { WALL, FLOOR, BARS, DOOR }, inner: c => INNER.get(c) },
   };

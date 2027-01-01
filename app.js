@@ -1,6 +1,6 @@
 /* Lernzeit – practice what school asks for. Personal use, no tracking, data stays on the device. */
 'use strict';
-const VERSION = '2.12.0';
+const VERSION = '2.13.0';
 
 /* ------------------------------------------------------------------ helpers */
 const $ = (s, r = document) => r.querySelector(s);
@@ -356,6 +356,9 @@ function validatePack(p) {
     errs.push(...MX.validate(it)); // maths (2.1): num, order, numline, and "figure" (drawn on num, choice and typed)
     if (it.time != null && !(typeof it.time === 'number' ? it.time >= 5 && it.time <= 240 : it.time && typeof it.time === 'object' && Object.values(it.time).every(v => typeof v === 'number' && v >= 5 && v <= 240)))
       errs.push(`Item ${it.id}: "time" muss Sekunden sein (5–240) oder { "Form": Sekunden }.`);
+    const lvOk = v => Number.isInteger(v) && v >= 1 && v <= 5; // 2.13: the question's level (coin ¼ … 3)
+    if (it.level != null && !(typeof it.level === 'number' ? lvOk(it.level) : it.level && typeof it.level === 'object' && Object.values(it.level).every(lvOk)))
+      errs.push(`Item ${it.id}: "level" muss 1–5 sein oder { "Form": 1–5 }.`);
     if (it.dir != null && !(typeof it.dir === 'string' && /^[a-z]{2}-[a-z]{2}$/.test(it.dir))) errs.push(`Item ${it.id}: "dir" muss z. B. "de-la" sein.`);
     if (!arr(it.topics)) warns.push(`Item ${it.id}: keine topics.`);
     for (const t of it.topics || []) if (!topicIds.has(t)) { topicIds.add(t); warns.push(`Thema "${t}" ist nicht in "topics" beschrieben – wird ergänzt.`); }
@@ -1182,6 +1185,8 @@ function packNums(pk) {
 }
 const sumNums = list => list.reduce((a, n) => ({ open: n.open == null ? a.open : (a.open || 0) + n.open, total: a.total + n.total, coins: a.coins + n.coins, coinsAll: a.coinsAll + n.coinsAll,
   chests: a.chests + (n.chests || 0), chestsAll: a.chestsAll + (n.chestsAll || 0) }), { open: null, total: 0, coins: 0, coinsAll: 0, chests: 0, chestsAll: 0 });
+/** 2.13: coins and points in quarters (game.js fmtCoin; a plain number if an old game.js came with a partial upload) */
+const fmtC = n => (typeof G.fmtCoin === 'function' ? G.fmtCoin(n) : String(Math.round((+n || 0) * 100) / 100));
 const numStats = n => [n.open != null ? `❓ ${n.open}/${n.total}` : null, n.coinsAll ? `🪙 ${n.coins}/${n.coinsAll}${n.today ? ' heute' : ''}` : null, n.chestsAll ? `🎁 ${n.chests}/${n.chestsAll}` : null];
 /** 2.6: what a fight or quest still has to win: "🪙 3 · 🎁 1" ('' = nothing left) */
 const prizeText = (coins, chests) => [coins ? `🪙 ${coins}` : null, chests ? `🎁 ${chests}` : null].filter(Boolean).join(' · ');
@@ -1208,7 +1213,7 @@ function viewHome() {
   add(box, el('div', { class: 'stats three' },
     el('div', { class: 'stat' }, el('b', null, '🔥 ' + streak()), el('span', { class: 'small muted' }, 'Tage in Folge')),
     el('div', { class: 'stat' }, el('b', null, String(today)), el('span', { class: 'small muted' }, today === 1 ? 'Minute heute' : 'Minuten heute')),
-    el('div', { class: 'stat' }, el('b', null, '🪙 ' + G.pointsOpen()), el('span', { class: 'small muted' }, 'Punkte offen'))));
+    el('div', { class: 'stat' }, el('b', null, '🪙 ' + fmtC(G.pointsOpen())), el('span', { class: 'small muted' }, 'Punkte offen'))));
   if (g.power) add(box, el('div', { class: 'card power' }, '⚡ Power-up bereit: Im nächsten Kampf hast du bei jeder Frage 25 % mehr Zeit!'));
   const stkSlot = el('div'); add(box, stkSlot); // 2.6 "New stickers!": filled after checkWeek below, so a cup won now shows too
   // 2.4: a Test-Check ready before a test
@@ -1252,7 +1257,7 @@ function islandCard(subj) {
     islandPic(subj),
     el('div', { class: 'spacer' },
       el('div', { class: 'row' }, el('b', { class: 'spacer' }, subj), pill),
-      archN ? null : el('div', { class: 'row isl-hero' }, faceEl(hero, 'xs'), el('span', { class: 'small' }, G.nameOf(hero)), el('span', { class: 'spacer' }), stk('chip', subj), el('b', { class: 'small' }, '🪙 ' + coins)),
+      archN ? null : el('div', { class: 'row isl-hero' }, faceEl(hero, 'xs'), el('span', { class: 'small' }, G.nameOf(hero)), el('span', { class: 'spacer' }), stk('chip', subj), el('b', { class: 'small' }, '🪙 ' + fmtC(coins))),
       el('div', { class: 'small muted' }, archN ? `${archN} ${archN === 1 ? 'Tag' : 'Tage'} im Archiv`
         : [next ? `${next.ex.title}: Test-Fit ${fitPct(focusEntries(next.pk))} %` + ((c => c && !c.done ? ' · 📝 Check bereit' : '')(checkOf(next.pk))) : null, qn ? `${qc}/${qn} Quests` : null, lost ? `✗ ${lost} nicht geschafft` : null, back ? `↻ ${back} zurück` : null,
           mist ? mist + ' Fehler offen' : null].filter(Boolean).join(' · ') || 'Alles erledigt 👍')));
@@ -1316,12 +1321,12 @@ function viewSubject() {
   // the hero ladder of this island: more coins here, more heroes
   const g = G.gs(), coins = g.coins[subj] || 0, heroes = G.roster('hero'), rank = Math.min(Q.heroRank(coins), heroes.length), hero = G.heroFor(subj);
   const lad = el('div', { class: 'card ladder' }, el('div', { class: 'row' }, faceEl(hero, 'md'),
-    el('div', { class: 'spacer' }, el('b', null, G.nameOf(hero)), el('div', { class: 'small muted' }, `🪙 ${coins} ${coins === 1 ? 'Münze' : 'Münzen'} auf dieser Insel`)),
+    el('div', { class: 'spacer' }, el('b', null, G.nameOf(hero)), el('div', { class: 'small muted' }, `🪙 ${fmtC(coins)} ${coins > 0 && coins <= 1 ? 'Münze' : 'Münzen'} auf dieser Insel`)),
     heroes.length > 1 ? el('button', { class: 'btn-sm', onclick: () => G.heroPicker(subj, () => render()) }, 'Held wählen') : null));
   if (heroes.length > 1 && rank < heroes.length) {
     const a = Q.heroCost(rank), b = Q.heroCost(rank + 1);
     add(lad, el('div', { class: 'bar' }, el('div', { style: `width:${Math.round(100 * (coins - a) / (b - a))}%` })),
-      el('div', { class: 'small muted' }, `Held ${rank} von ${heroes.length} · noch ${b - coins} 🪙 bis zum nächsten Helden`));
+      el('div', { class: 'small muted' }, `Held ${rank} von ${heroes.length} · noch ${fmtC(b - coins)} 🪙 bis zum nächsten Helden`));
   } else if (heroes.length > 1) add(lad, el('div', { class: 'small' }, `Alle ${heroes.length} Helden freigeschaltet! 🎉`));
   const hasChest = packs.some(pk => (packNums(pk).chestsAll || 0) > 0); // 2.6: no 🎁 in the legend where there are no chests (times tables)
   if (packs.length) add(box, lad, el('p', { class: 'small muted legend' }, '❓ offene Fragen · 🪙 Münzen geholt · ' + (hasChest ? '🎁 Truhen geöffnet · ' : '') + 'Karte antippen zum Aufklappen'));
@@ -1515,7 +1520,7 @@ function questMap(pack, q, st, subj, onFound) {
   const br = st.hasBoss ? (Q.bossRec(pack, q.id) || {}) : null;
   const rl = typeof G.roomLooks === 'function' ? G.roomLooks() : null; // the room pictures of the world file (else code stones)
   try {
-    return QM.map({ key: cur.pid + '|' + qk, seed: Q.hash(qk + '#map'), subj, fights, rooms: rl && rl.rooms, src: rl && rl.src,
+    return QM.map({ key: cur.pid + '|' + qk, seed: Q.hash(qk + '#map'), subj, fights, rooms: rl && rl.rooms, props: rl && rl.props, src: rl && rl.src,
       boss: st.hasBoss ? { open: !!st.bossOpen, won: !!br.won, need: st.fights.length, look: look(Q.bossFor(pack, q)) } : null,
       hero: look(G.runHeroFor(subj)), saved: plainObj(maps[qk]) ? maps[qk] : null,
       save: s => { maps[qk] = Object.assign({}, s, { at: Date.now() }); pruneMaps(maps); saveProg(); },
@@ -1536,7 +1541,7 @@ function viewMe() {
   const box = el('div', null, topBack('Mein Profil'));
   add(box, el('div', { class: 'card me' },
     el('div', { class: 'row' }, avatarEl(p),
-      el('div', { class: 'spacer' }, el('div', { class: 'hello' }, p.name), el('div', { class: 'small muted' }, `🪙 ${Object.values(g.coins).reduce((a, b) => a + b, 0)} Münzen gesammelt`)),
+      el('div', { class: 'spacer' }, el('div', { class: 'hello' }, p.name), el('div', { class: 'small muted' }, `🪙 ${fmtC(Object.values(g.coins).reduce((a, b) => a + b, 0))} Münzen gesammelt`)),
       el('button', { class: 'btn-sm', onclick: () => pictureModal(p) }, 'Bild ändern')),
     hid ? el('div', { class: 'row' }, faceEl(hid, 'md'), el('div', { class: 'spacer small' }, 'Dein Helfer: ', el('b', null, G.nameOf(hid)), el('div', { class: 'muted' }, 'Er hilft dir beim Lernen: tippe ihn unten in der Frage an.')),
       el('button', { class: 'btn-sm', onclick: () => helperPicker(p) }, 'Wählen')) : null));
@@ -1547,7 +1552,7 @@ function viewMe() {
     for (const s of subs) {
       const coins = g.coins[s] || 0, h = G.heroFor(s), n = G.roster('hero').length, rank = Math.min(Q.heroRank(coins), n);
       add(hc, el('div', { class: 'list-item' }, islandPic(s, 'mini'), faceEl(h),
-        el('div', { class: 'spacer' }, el('b', null, s + ': ' + G.nameOf(h)), el('div', { class: 'small muted' }, `🪙 ${coins} · Held ${rank} von ${n}` + (rank < n && n > 1 ? ` · noch ${Q.heroCost(rank + 1) - coins} 🪙` : ''))),
+        el('div', { class: 'spacer' }, el('b', null, s + ': ' + G.nameOf(h)), el('div', { class: 'small muted' }, `🪙 ${fmtC(coins)} · Held ${rank} von ${n}` + (rank < n && n > 1 ? ` · noch ${fmtC(Q.heroCost(rank + 1) - coins)} 🪙` : ''))),
         n > 1 ? el('button', { class: 'btn-sm', onclick: () => G.heroPicker(s, () => render()) }, 'Wählen') : null));
     }
     add(box, hc);
@@ -1555,11 +1560,11 @@ function viewMe() {
   // coins: how they went
   const cs = g.coinStats;
   add(box, el('div', { class: 'card' }, el('h3', null, '🪙 Deine Münzen'), el('div', { class: 'stats three coins' },
-    el('div', { class: 'stat' }, el('b', null, '🪙 ' + cs.got), el('span', { class: 'small muted' }, 'aus Fragen')),
+    el('div', { class: 'stat' }, el('b', null, '🪙 ' + fmtC(cs.val != null ? cs.val : cs.got)), el('span', { class: 'small muted' }, 'aus Fragen')),
     el('div', { class: 'stat' }, el('b', null, '⏳ ' + cs.slow), el('span', { class: 'small muted' }, 'zu langsam')),
     el('div', { class: 'stat' }, el('b', null, '😈 ' + cs.lost), el('span', { class: 'small muted' }, 'vom Gegner'))),
     g.chestStats && g.chestStats.got ? el('p', { class: 'small' }, `🎁 ${g.chestStats.got} ${g.chestStats.got === 1 ? 'Truhe' : 'Truhen'} geöffnet – darin war Beute für deine Tasche.`) : null,
-    el('p', { class: 'small muted' }, `Offene Punkte: ${G.pointsOpen()} – Mama oder Papa tragen sie ein.`)));
+    el('p', { class: 'small muted' }, `Offene Punkte: ${fmtC(G.pointsOpen())} – Mama oder Papa tragen sie ein.`)));
   // weekly goals (the cup comes once per week)
   const fresh = checkWeek(), w = weekGoals(), won = !!g.weeks[w.now.key], cups = Object.keys(g.weeks).length;
   const wc = el('div', { class: 'card goals' }, el('div', { class: 'row' }, el('h3', { class: 'spacer' }, '🎯 Wochenziele'), el('span', { class: 'small muted' }, 'bis Sonntag')));
@@ -2033,7 +2038,7 @@ RENDER.sentence = ctx => {
       el('ul', { class: 'check-list' }, checks.map(c => el('li', null, c))),
       el('p', { class: 'small muted' }, free ? 'Andere Worte sind auch richtig, wenn der Inhalt stimmt. Sei ehrlich zu dir!' : 'Andere Wortstellung ist oft auch richtig. Sei ehrlich zu dir!'),
       el('div', { class: 'selfgrade' },
-        el('button', { class: 'keep', onclick: () => ctx.done('right', { answer: ta.value, correct: m.answer, showCorrect: true, speak: m.answer }) }, '✓ Richtig (nur kleine Punkte)'),
+        el('button', { class: 'keep', onclick: () => ctx.done('right', { answer: ta.value, correct: m.answer, showCorrect: true, speak: m.answer, self: true }) }, '✓ Richtig (nur kleine Punkte)'),
         el('button', { class: 'keep', onclick: () => ctx.done('partial', { answer: ta.value, correct: m.answer, speak: m.answer }) }, '≈ Ein Fehler'),
         el('button', { class: 'keep', onclick: () => ctx.done('wrong', { answer: ta.value, correct: m.answer, speak: m.answer }) }, '✗ Mehrere Fehler')));
     add(ctx.fb, sg); setFooter(ctx, []); sg.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -2353,7 +2358,8 @@ function pointsWeek(off) {
   const since = at > ws.getTime() && at < end ? (d => ` (counted since ${d.getDate()}.${d.getMonth() + 1}.)`)(new Date(at)) : '';
   if (!w) return at < end ? '0 points' + since : 'not counted yet';
   const o = Object.keys(w).filter(x => !['coin', 'boss', 'badge', 'piece'].includes(x)).reduce((a, x) => a + w[x], 0);
-  return [`coins ${w.coin || 0}`, `bosses ${w.boss || 0}`, `stickers ${w.badge || 0}`, w.piece ? `Goldsplitter ${w.piece}` : null, o ? `other ${o}` : null].filter(Boolean).join(' · ') + since; // 2.7: Goldsplitter only above 0
+  const fc = fmtC;
+  return [`coins ${fc(w.coin || 0)}`, `bosses ${w.boss || 0}`, `stickers ${w.badge || 0}`, w.piece ? `Goldsplitter ${w.piece}` : null, o ? `other ${fc(o)}` : null].filter(Boolean).join(' · ') + since; // 2.7: Goldsplitter only above 0
 }
 /** a child's tab: packs and tests, activity, topics and mistakes by subject, flags, fight settings, points, report */
 function parentKidTab(box) {
@@ -2427,7 +2433,7 @@ function parentKidTab(box) {
   const st = cur.prog.settings;
   add(box, foldCard({ key: 'par:fights', pic: tileEl('⚔️'), title: 'Fights and time', sub: `Time for the coin × ${+st.tf || 1}`,
     body: () => {
-      const out = [el('p', { class: 'small muted' }, 'Every question is one round against the bad guy. 70 % right wins the fight. Each question carries a prize until it is won once. Most carry a coin: right within the time = 1 coin = 1 Home Assistant point. About 1 in 5 (fixed per question, the same in every mode) carry a chest instead: right within the time = one item for the bag (potion or meteor), no point; with all three kinds of item full it stays shut and can be opened when the fight is played again. Times tables, the Test-Check and study cards have neither. A question answered right in time is done and does not come back on its own; only wrong, too slow and untimed ones (right without the clock after a K.O.) are asked again. Times-table packs are the exception: each fight is always played whole (also after a K.O.), with 1 coin per fully-right fight per day. The time depends on the kind of question; this factor makes it longer or shorter for this child.'),
+      const out = [el('p', { class: 'small muted' }, 'Every question is one round against the bad guy. 70 % right wins the fight. Each question carries a prize until it is won once. Most carry a coin: right within the time = the coin. Its worth (¼ to 3 Home Assistant points) and its time come from the question\'s level, 1 (a quick pick) to 5 (a long sentence typed): level 1 ¼ point, 2 ½, 3 1, 4 2, 5 3. A pack can set a level or a time for a question; otherwise the app rates it by its kind, its length and its mode (a word card counts more when typed than when picked). A translation the child marks right themselves (self-check) pays at most 1 point. The Test-Check pays nothing and gives 1.5 times the time. About 1 in 5 (fixed per question, the same in every mode) carry a chest instead: right within the time = one item for the bag (potion or meteor), no point; with all three kinds of item full it stays shut and can be opened when the fight is played again. Times tables, the Test-Check and study cards have neither. A question answered right in time is done and does not come back on its own; only wrong, too slow and untimed ones (right without the clock after a K.O.) are asked again. Times-table packs are the exception: each fight is always played whole (also after a K.O.), with 1 coin per fully-right fight per day. The time is reading time plus typing time plus thinking time by level (5 to 10 s for a picked word, 7 to 17 s for a typed word, longer for sentences); this factor makes it longer or shorter for this child.'),
         el('p', { class: 'small' }, 'Time for the coin'),
         el('select', { onchange: e => { st.tf = +e.target.value; saveProg(); toast('Saved'); } },
           [[0.75, '× 0.75 (less time)'], [1, '× 1 (normal)'], [1.25, '× 1.25'], [1.5, '× 1.5'], [2, '× 2 (double time)']].map(([v, l]) => el('option', { value: v, selected: (+st.tf || 1) === v }, l)))];
@@ -2457,7 +2463,7 @@ function parentKidTab(box) {
     body: () => {
       const out = [];
       // 2.11: the three looks, which ones the child may pick, what each island shows now, and the pace of each look
-      out.push(el('p', { class: 'small muted' }, 'Three looks for the same fights, with the same questions, coins, chests, stars and the 70 % rule. ⚔️ Kampf: the fight stage. 🏃 Lauf: between two questions the child runs, jumps and slides through a short stretch to the next bad guy (at most 20 seconds, a good run about 10; about 2 minutes more per fight of 10 questions); a coin never depends on jumping. 🏰 Schatzräume (treasure rooms): the fight is a dark dungeon seen from above, one bad guy per room; the child explores it with a torch and walks into a bad guy to get his question (the same 20 second clock). The quest is a dark map there too: one door per fight and the boss gate, and the map remembers what was explored. In Lauf and Schatzräume the seconds left on the clock come on top of that question\'s coin time, and the running time does not count as practice time.'),
+      out.push(el('p', { class: 'small muted' }, 'Three looks for the same fights, with the same questions, coins, chests, stars and the 70 % rule. ⚔️ Kampf: the fight stage. 🏃 Lauf: between two questions the child runs, jumps and slides through a short stretch to the next bad guy (at most 20 seconds, a good run about 10; about 2 minutes more per fight of 10 questions); a coin never depends on jumping. 🏰 Schatzräume (treasure rooms): the fight is a dark dungeon seen from above, one bad guy per room; the child explores it with a torch and walks into a bad guy to get his question (the same 20 second clock). The quest is a dark map there too: one door per fight and the boss gate, and the map remembers what was explored. In Lauf and Schatzräume a good run adds a little to that question\'s coin time: 1 second for every 3 seconds left on the clock, at most 3 seconds. The running time does not count as practice time.'),
         el('p', { class: 'small muted' }, 'The child picks the look with the switch on the quest page of each island (Kampf until the child taps another one). The switch shows on an island after the first won fight there. Kampf only: from 3 days before a dated test on that island until the test is over, in the Test-Check and in the times tables.'));
       if (!rLoaded) out.push(el('p', { class: 'small', style: 'color:var(--bad)' }, 'The run look did not load (run.js is missing): fights only. Upload index.html and run.js again.'));
       else {
@@ -2493,16 +2499,18 @@ function parentKidTab(box) {
       return out;
     } }));
   // coins and chore points
-  const gm = G.gs(), open = G.pointsOpen(), cs = gm.coinStats;
-  add(box, foldCard({ key: 'par:points', pic: tileEl('🪙'), title: 'Chore points and coins', sub: `${open} ${open === 1 ? 'point' : 'points'} not yet added · ${cs.got} coins won`,
+  const gm = G.gs(), open = G.pointsOpen(), cs = gm.coinStats, fc = fmtC;
+  const whole = Math.floor(open + 1e-9); // 2.13: Home Assistant takes whole points; ¼, ½ and ¾ stay open until they make one
+  add(box, foldCard({ key: 'par:points', pic: tileEl('🪙'), title: 'Chore points and coins', sub: `${fc(open)} ${open === 1 ? 'point' : 'points'} not yet added · ${cs.got} coins won`,
     body: () => {
-      const out = [el('p', null, el('b', { style: 'font-size:1.4rem' }, open + ' points'), ' not yet added'),
-        open > 0 ? el('button', { class: 'btn-pri', onclick: () => { if (confirm(`Mark ${open} points as added in Home Assistant?`)) { gm.points.paid += open; saveProg(); go('parent'); } } }, `Mark ${open} as added`) : null,
-        el('p', { class: 'small muted' }, `1 coin = 1 point; a boss pays 10 once. 8 Goldsplitter = 1 point (unless switched off). Earned so far: ${gm.points.earned}, added: ${gm.points.paid}.`),
+      const out = [el('p', null, el('b', { style: 'font-size:1.4rem' }, fc(open) + ' points'), ' not yet added'),
+        whole > 0 ? el('button', { class: 'btn-pri', onclick: () => { if (confirm(`Mark ${whole} points as added in Home Assistant?`)) { gm.points.paid += whole; saveProg(); go('parent'); } } }, `Mark ${whole} as added`) : null,
+        whole !== open && open > 0 ? el('p', { class: 'small muted' }, `Only whole points are marked; the ${fc(open - whole)} stays open until it makes a whole point.`) : null,
+        el('p', { class: 'small muted' }, `A coin is worth ¼ to 3 points, by how hard the question is (level 1 ¼ · 2 ½ · 3 1 · 4 2 · 5 3). A boss pays ${G.BOSS_PTS || 10} once. 8 Goldsplitter = 1 point (unless switched off). Earned so far: ${fc(gm.points.earned)}, added: ${fc(gm.points.paid)}.`),
         el('p', { class: 'small' }, 'This week: ' + pointsWeek(0)), el('p', { class: 'small muted' }, 'Last week: ' + pointsWeek(-1))];
       const logs = gm.points.log.slice(-8).reverse();
-      if (logs.length) out.push(el('table', { class: 'mist' }, logs.map(l => { const d = new Date(l.at); return el('tr', null, el('td', null, `${d.getDate()}.${d.getMonth() + 1}. ${pad(d.getHours())}:${pad(d.getMinutes())}`), el('td', null, '+' + l.pts), el('td', null, l.why)); })));
-      out.push(el('h3', null, 'Coins'), el('p', { class: 'small' }, `Won ${cs.got} · too slow ${cs.slow} · taken by the bad guy (wrong) ${cs.lost}`));
+      if (logs.length) out.push(el('table', { class: 'mist' }, logs.map(l => { const d = new Date(l.at); return el('tr', null, el('td', null, `${d.getDate()}.${d.getMonth() + 1}. ${pad(d.getHours())}:${pad(d.getMinutes())}`), el('td', null, '+' + fmtC(l.pts)), el('td', null, l.why)); })));
+      out.push(el('h3', null, 'Coins'), el('p', { class: 'small' }, `Won ${cs.got} (worth ${fc(cs.val != null ? cs.val : cs.got)} points) · too slow ${cs.slow} · taken by the bad guy (wrong) ${cs.lost}`));
       const chs = gm.chestStats || {}; // 2.6: 1 in 5 questions guard a chest (one item for the bag, no points) instead of the coin
       out.push(el('p', { class: 'small' }, `Chests (1 in 5 questions, an item instead of a coin, no points): opened ${chs.got || 0} · too slow ${chs.slow || 0} · wrong ${chs.lost || 0} · left shut, bag full ${chs.full || 0}`));
       const isl = Object.entries(gm.coinIsl);
@@ -2559,7 +2567,7 @@ function buildReport() {
   const types = fehlerStats(null);
   if (types.length) { lines.push('', 'Mistake types (open now = items not beaten yet: 1 right answer in time beats a mistake, 2 in a row if missed twice or more; tests = from corrected tests):'); for (const t of types) lines.push(`- ${t.f.title || t.id} [${t.id}]: ${t.open} open, ${t.tests} in tests`); }
   const gm = G.gs(), cs = gm.coinStats;
-  lines.push('', `Fights: ${gm.fightWins} won, ${gm.bossWins} bosses beaten, ${gm.kos} K.O.s. Coins: ${cs.got} won, ${cs.slow} too slow, ${cs.lost} lost by a wrong answer (time factor ${cur.prog.settings.tf || 1}). Points: ${gm.points.earned} earned, ${G.pointsOpen()} not yet added.`);
+  lines.push('', `Fights: ${gm.fightWins} won, ${gm.bossWins} bosses beaten, ${gm.kos} K.O.s. Coins: ${cs.got} won (worth ${fmtC(cs.val != null ? cs.val : cs.got)} points), ${cs.slow} too slow, ${cs.lost} lost by a wrong answer (time factor ${cur.prog.settings.tf || 1}). Points: ${fmtC(gm.points.earned)} earned, ${fmtC(G.pointsOpen())} not yet added.`);
   const checks = cur.prog.sessions.filter(x => x.mode === 'check' && (x.n > 0 || x.slow > 0) && x.at > Date.now() - 14 * DAY); // left before any answer: no check
   if (checks.length) { lines.push('Test-Checks, last 14 days (done questions of an upcoming test asked again with the clock; wrong, half right and too slow ones are open again; too slow = the time ran out, answered right afterwards or not at all):');
     for (const x of checks) lines.push(`- ${dayStr(new Date(x.at))} ${x.arg}: ${x.n}${x.size > x.n ? ` of ${x.size}` : ''} answered, ${x.right} right, ${x.n - x.right} wrong or half right${x.slow ? `; ${x.slow} too slow` : ''}`); }

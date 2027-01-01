@@ -1,6 +1,6 @@
 /* Lernzeit 2.8 Lauf: the child-controlled platformer of the fight stage (notes/platformer-2026-12-19/spec.md).
    Between two questions the child runs, jumps, slides and stomps through a stretch to the next bad guy: at most 20 s,
-   about 10 s for a good run and 15 s for a middle one. The seconds left are the next question's bonus time (game.js);
+   about 10 s for a good run and 15 s for a middle one. 1 s per 3 s left is the next question's bonus time, at most 3 s (game.js, 2.13);
    at 20 s he is whisked to the duel floor without a bonus. Forward only: there is no way to run back.
    game.js decides when (approach) and what (poof, run off, drops, the kept coin, the gate); this file draws the world,
    moves the hero by the child's controls and tells game.js when he arrives. It never books anything.
@@ -344,6 +344,18 @@ const PF = (() => {
     } catch (e) { return null; }
   }
 
+  /** 2.13 the world file's picture props for Lauf ("props": { "lauf": [{ src, w, h (px), ht (height in tiles), looks? }] }):
+      the pictures without "looks" and those that list this look; each loads when it first shows. Null without any */
+  function propsFrom(o, subj) {
+    try {
+      const all = o.props; if (!all || typeof all !== 'object' || typeof o.src !== 'function') return null;
+      const name = (api.dev && api.dev.look) || lookOf(subj);
+      const vs = (own.call(all, 'lauf') && Array.isArray(all.lauf) ? all.lauf : [])
+        .filter(p => p && typeof p.src === 'string' && +p.w > 0 && +p.h > 0 && (!Array.isArray(p.looks) || p.looks.includes(name)));
+      return vs.length ? vs.map(p => ({ src: p.src, ar: p.w / p.h, h: Math.max(0.4, Math.min(2.2, +p.ht || 1)), img: null })) : null;
+    } catch (e) { return null; }
+  }
+
   /* ---------------------------------------------------------------- the course of one stage */
   const INNER = new WeakMap();
   /** o: { seed, subj, kind, host (the stage element), sound(k) } with k 'hop' 'slide' 'dive' 'stomp' 'splash' 'bridge'
@@ -354,6 +366,7 @@ const PF = (() => {
     const seed = o.seed >>> 0, subj = String(o.subj == null ? '' : o.subj), col = colourOf(subj), host = o.host || null;
     const tone = k => { try { if (o.sound) o.sound(k); } catch (e) { /* a sound never stops the course */ } };
     const look = lookFrom(o, subj);
+    const PP = propsFrom(o, subj); // 2.13 picture props (decoration only), or null
     const lookOk = () => !!(look && look.img.complete && look.img.naturalWidth > 0);
     const wd = World();
     const st = {
@@ -733,6 +746,7 @@ const PF = (() => {
       const sx0 = st.next, h0 = st.floor.h;
       const out = stretch(wd, seed, i, sx0, h0, { gate: !!q.gate, first });
       st.pits.push(...out.pits); st.gems.push(...out.gems); st.decor.push(...out.decor);
+      if (PP) st.decor.push(...picSpots(sx0, out)); // 2.13: more spots for the picture props (decoration only)
       st.left = st.floor.xs - 2.5;
       st.floor = out.floor; st.next = out.end;
       if (q.gate) { const d = (api.dev && api.dev.landmark) || (typeof RN !== 'undefined' && RN.dev && RN.dev.landmark) || null; st.gate = { kind: d || landmarkOf(subj), x: out.floor.mark, h: out.floor.h, open: 0, t0: 0, p: null, res: null }; }
@@ -765,6 +779,20 @@ const PF = (() => {
         st.mode = 'toPlay';
         st.blend = { to: 'play', from: Object.assign({}, st.cam), t0: st.clock, dur: rm() ? 0 : BLEND_MS, h0: st.Hh, h1, done: () => { st.mode = 'play'; if (pad) pad.hidden = false; } };
       });
+    }
+    /** 2.13: extra spots for picture props on flat plain ground (only with pictures, by a hash of the column: the
+        stretch itself stays the same): about one in four columns, not on slopes, crates, slabs, bridges or edges,
+        away from the other decor, the pits and the duel floor. Kind 'pic': nothing is drawn there without a picture */
+    function picSpots(x0, out) {
+      const res = [], top = x => { const a = surf(wd, x + 0.5, ROWS); return a.slope ? NaN : a.top; };
+      for (let x = Math.ceil(x0) + 2; x < out.floor.x0 - 1; x++) {
+        if (hash('px' + seed + ':' + x) % 4) continue;
+        const h = top(x);
+        if (!Number.isFinite(h) || h < 1 || top(x - 1) !== h || top(x + 1) !== h || wd.get(x, h - 1) !== SOL || (h >= 2 && wd.get(x, h - 2) !== SOL)) continue; // not on a floating block (a slide gap below)
+        if (out.pits.some(p => x >= p.x0 - 1 && x <= p.x1) || out.decor.some(d => Math.abs(d.x - (x + 0.5)) < 1.6) || res.some(d => Math.abs(d.x - (x + 0.5)) < 3)) continue;
+        res.push({ kind: 'pic', x: x + 0.5, y: h });
+      }
+      return res;
     }
     /** ends a stretch at once in its arrival state (a broken layer, or a new approach while one runs) */
     function arrive2() {
@@ -918,6 +946,21 @@ const PF = (() => {
           cx.drawImage(L.img, i * L.cell, 0, L.cell, L.cell, sx(d.x + k), sy(d.y - 0.6), s + 0.6, s + 0.6);
         }
         return;
+      }
+      // 2.13: a picture prop of the world file on every extra spot (picSpots), skull and bones spot and on one in three
+      // bushes, flowers and rocks (by a hash of the spot: the stretch stays the same); not loaded yet or broken: the
+      // usual decor (nothing on an extra spot)
+      if (PP && d.kind !== 'under' && d.kind !== 'tree') {
+        const xi = Math.floor(d.x * 2);
+        if (d.kind === 'pic' || d.kind === 'skull' || d.kind === 'bones' || hash('pp' + seed + ':' + xi) % 3 === 0) {
+          const v = PP[hash('pv' + seed + ':' + xi) % PP.length];
+          if (v.img === null) { try { v.img = imageOf(o.src(v.src)) || false; } catch (e) { v.img = false; } }
+          const im = v.img;
+          if (im && im.complete && im.naturalWidth) {
+            let h = v.h, w = h * v.ar; if (w > 2.6) { w = 2.6; h = w / v.ar; }
+            cx.drawImage(im, sx(d.x - w / 2), sy(d.y + h), w * s, h * s); return;
+          }
+        }
       }
       const vs = L && d.kind !== 'under' ? L.decor[d.kind] : null;
       if (vs && vs.length) { // a picture of the look (its variants by place); not loaded yet: the code drawing

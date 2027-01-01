@@ -2,8 +2,8 @@
    70 % rule: with n questions the hero needs R = ceil(0.7 n) hits; each hit takes 100/R % of the bad guy's health,
    each wrong answer 100/(n − R + 1) % of the hero's (K.O. at the (n − R + 1)-th). A bad guy at 0 % before the
    last question is dizzy: the rest is a bonus round (coins count, no damage to the hero).
-   Coin: one per question until it is won (rec.coin). Right in time: the hero takes it (+1 coin = +1 Home Assistant
-   point). Wrong: the bad guy takes it. Time up: the bad guy takes it, the question stays open.
+   Coin: one per question until it is won (rec.coin). Right in time: the hero takes it (2.13: worth ¼ to 3 Home Assistant
+   points by the question's level, quest.js coinOf). Wrong: the bad guy takes it. Time up: the bad guy takes it, the question stays open.
    2.6 chests (the parent's rule 17.12): 1 in 5 questions (fixed per question, Q.chestKey) guard a chest instead of the
    coin: right in time = one item for the bag (no points, no hero coin), won once like a coin. Loot drops only on every
    3rd right answer in a row (the 20 % chance went when the chests came). A throw at a boss is a show only: his bar drops,
@@ -22,7 +22,7 @@
    Loaded before quest.js and app.js; uses their helpers only inside functions. */
 'use strict';
 const G = (() => {
-  const BAG_MAX = 5, THROW_MAX = 3, TIME_S = 15, BOSS_PTS = 10, POWER = 1.25;
+  const BAG_MAX = 5, THROW_MAX = 3, TIME_S = 15, BOSS_PTS = 10, POWER = 1.25, RUN_BONUS_MAX = 3, CHECK_F = 1.5;
   // 2.7 Goldsplitter (design 3.1 rule 3): 1 piece per right answer to a question still open before it, GS_SET pieces =
   // 1 point (log line GS_WHY, source 'piece'). The parent's two settings per child, "absent" = these defaults:
   // settings.gsplit (a boolean only when it differs from GS_ON) and settings.gsLabel ('von' = "3 von 8", 'frac' = "3/8")
@@ -164,6 +164,7 @@ const G = (() => {
     g.weeks = g.weeks || {};
     g.coins = g.coins || {};            // coins per island (subject): the hero ladder
     g.coinStats = Object.assign({ got: 0, slow: 0, lost: 0 }, g.coinStats || {});
+    if (g.coinStats.val == null) g.coinStats.val = g.coinStats.got; // 2.13: coins before 2.13 were worth 1 each
     g.coinIsl = g.coinIsl || {};        // the same per island
     g.chestStats = Object.assign({ got: 0, slow: 0, lost: 0, full: 0 }, g.chestStats || {}); // 2.6 chests opened, missed, left shut (bag full)
     g.heroIsl = g.heroIsl || {};        // chosen hero per island
@@ -305,7 +306,7 @@ const G = (() => {
     Sx.game = Object.assign({}, spec, sz, {
       heroU: sz.heroMax, foeU: sz.foeMax, hp: 100, foeHp: 100, answered: new Set(), score: 0, okKeys: new Set(),
       dizzy: false, ko: false, won: false, ended: false, escaped: false, calm: false, kosHere: 0, power, throws: 0, row: 0, bestRow: 0,
-      coins: { got: 0, slow: 0, lost: 0 }, chests: { got: 0, slow: 0, lost: 0, full: 0 }, dent: 1, drops: [], moveI: 0, start: Sx.queue.map(q => Object.assign({}, q)),
+      coins: { got: 0, slow: 0, lost: 0, val: 0 }, chests: { got: 0, slow: 0, lost: 0, full: 0 }, dent: 1, drops: [], moveI: 0, start: Sx.queue.map(q => Object.assign({}, q)),
       hero: moves(spec.show) ? runHeroFor(spec.subj) : heroFor(spec.subj), intro: true, showEnd: 0, booked: false, // 2.8: the Lauf's own pick
     });
     // a pack with coins: "fight": no coin per question; all n right in time = 1 coin, once per fight and day
@@ -362,6 +363,15 @@ const G = (() => {
     } else if (pf.why === 'away' && !pf.awayShown) { pf.awayShown = true; say('App verlassen – diesmal keine Münze. Kämpf weiter!', 'warn', 2200); }
   });
   function fmtS(ms) { return Math.max(0, Math.ceil(ms / 1000)) + ' s'; }
+  /** 2.13: coins and points in quarters: 0.25 -> ¼, 2.5 -> 2½, 3 -> 3 */
+  function fmtCoin(n) {
+    n = Math.round((+n || 0) * 4) / 4;
+    if (n < 0) return '−' + fmtCoin(-n);
+    const w = Math.floor(n), q = Math.round((n - w) * 4), f = ['', '¼', '½', '¾'][q];
+    return w ? w + f : f || '0';
+  }
+  /** the coin pill: 🪙 with the question's value, or 🎁 / ⏱, and the time left */
+  const pillText = c => (c.clock ? '⏱ ' : c.chest ? '🎁 ' : '🪙 ' + (c.v ? fmtCoin(c.v) + ' · ' : '')) + fmtS(c.T - c.used);
   function faceNode(id, cls) { const s = faceSrc(id); return s ? el('img', { class: 'face ' + (cls || ''), src: s, alt: '' }) : el('span', { class: 'face emo ' + (cls || '') }, /^emo-/.test(id || '') ? emojiOf(id) : '🦸'); }
   function bar(cls, pct) { return el('div', { class: 'hp ' + cls }, el('i', { style: `width:${Math.max(0, Math.min(100, pct))}%` })); }
   function buildStage(Sx) {
@@ -376,14 +386,14 @@ const G = (() => {
       // one bad guy per meeting: every queue item is one (a study card's question comes again after it)
       try { course = RM.course({ seed, subj: Gm.subj, kind: Gm.kind, n: Sx.queue.length, host: box, sound: k => sfx(PLAT_SFX[k] || null), float: (t, x, y, c) => ST.float(t, x, y, c, true),
         foeAt: i => minionAt(Gm, i), captain: Object.assign(lookOf(Gm.foe), { boss: Gm.kind === 'boss', guard: true }),
-        rooms: (world() && world().rooms) || null, src: wsrc }); } catch (e) { warnShow(e); course = null; }
+        rooms: (world() && world().rooms) || null, props: (world() && world().props) || null, src: wsrc }); } catch (e) { warnShow(e); course = null; }
       if (course) try { hearts = RN.hearts(null, Gm.heroU, Gm.heroMax, U); } catch (e) { warnShow(e); hearts = null; }
     }
     if (Gm.show === 'run' && typeof RN !== 'undefined') {
       const seed = Q.hash([Gm.pid || Gm.subj, Gm.qid, Gm.fid, Gm.kosHere].join('#'));
       // 2.8: the platformer (plat.js) when it is there; the 2.7 course otherwise
       if (typeof PF !== 'undefined') try { course = PF.course({ seed, subj: Gm.subj, kind: Gm.kind, host: box, sound: k => sfx(PLAT_SFX[k] || null), float: (t, x, y, c) => ST.float(t, x, y, c, true),
-        tiles: (world() && world().tiles) || null, src: wsrc }); } catch (e) { warnShow(e); course = null; }
+        tiles: (world() && world().tiles) || null, props: (world() && world().props) || null, src: wsrc }); } catch (e) { warnShow(e); course = null; }
       if (!course) try { course = RN.course({ seed, subj: Gm.subj, kind: Gm.kind, sound: k => sfx(k === 'pick' ? 'piece' : 'hop') }); } catch (e) { warnShow(e); course = null; }
       if (course) try { hearts = RN.hearts(null, Gm.heroU, Gm.heroMax, U); } catch (e) { warnShow(e); hearts = null; }
     }
@@ -471,9 +481,9 @@ const G = (() => {
   function vsScreen(Sx) {
     const Gm = Sx.game, w = world(), bg = w && w.vs && w.vs.length ? wsrc(w.vs[Q.hash(Gm.pid + Gm.fid) % w.vs.length]) : null;
     let coinsHere = 0, chestsHere = 0; const pf = Gm.perfect;
-    for (const q of Sx.queue) { const e = entryByKey(q.key); if (!e || Q.perfectPack(e.pack) || Q.prizeWon(e.rec)) continue; if (Q.chestKey(q.key)) chestsHere++; else coinsHere++; }
+    for (const q of Sx.queue) { const e = entryByKey(q.key); if (!e || Q.perfectPack(e.pack) || Q.prizeWon(e.rec)) continue; if (Q.chestKey(q.key)) chestsHere++; else coinsHere += Q.coinOf ? Q.coinOf(e.item, q.mode || Q.guessMode(e.item, e.rec, e.pack)) : 1; } // 2.13: what the coins are worth
     const coinLine = pf ? (pf.today ? '🪙 heute schon geholt – morgen wieder' : `🪙 1 für ${Gm.n} von ${Gm.n} richtig in der Zeit`) : Gm.timed ? '⏱ mit Zeit, wie im Test'
-      : chestsHere ? [coinsHere ? `🪙 ${coinsHere}` : null, `🎁 ${chestsHere} ${chestsHere === 1 ? 'Truhe' : 'Truhen'}`].filter(Boolean).join(' · ') + ' zu holen' : `🪙 ${coinsHere} zu holen`;
+      : chestsHere ? [coinsHere ? `🪙 ${fmtCoin(coinsHere)}` : null, `🎁 ${chestsHere} ${chestsHere === 1 ? 'Truhe' : 'Truhen'}`].filter(Boolean).join(' · ') + ' zu holen' : `🪙 ${fmtCoin(coinsHere)} zu holen`;
     const pic = (id, cls) => { const s = portraitSrc(id); return s ? el('img', { class: 'vsp ' + cls, src: s, alt: '' }) : el('div', { class: 'vsp emo ' + cls }, /^emo-/.test(id) ? emojiOf(id) : '🦸'); };
     const run = showOf(Gm) !== SHOWS.arena && Gm.kind !== 'boss', fightWord = run ? (Gm.show === 'room' ? '🏰 Schatzraum' : '🏃 Lauf') : 'Kampf';
     const what = Gm.kind === 'boss' ? '👑 Endgegner' : Gm.kind === 'rematch' ? '↻ Er ist zurück!' : Gm.kind === 'fehler' ? '🎯 Fehler besiegen' : Gm.kind === 'check' ? '📝 Test-Check' : (Gm.total > 1 ? `${fightWord} ${Gm.idx + 1} von ${Gm.total}` : fightWord);
@@ -502,11 +512,14 @@ const G = (() => {
     const chest = coin && !pf && Q.chestKey(ctx.entry.key); // 2.6: this question guards a chest instead of the coin
     // 2.4: a timed fight (the Test-Check) never pays a coin (also not one an old 1.x question never won): only the clock; too slow = open again
     const clock = !coin && !!Gm.timed && !study && !Gm.calm && !noQ;
-    const T = Q.itemTime(ctx.entry.item, ctx.mode || (ctx.q && ctx.q.mode)) * 1000 * tf(ctx.entry.pack && ctx.entry.pack.id || Gm.pid) * (Gm.power ? POWER : 1);
-    Gm.coin = coin || clock ? { open: true, T, used: 0, slow: false, key: ctx.entry.key, clock, chest } : null;
+    const mode = ctx.mode || (ctx.q && ctx.q.mode);
+    const T = Q.itemTime(ctx.entry.item, mode) * 1000 * tf(ctx.entry.pack && ctx.entry.pack.id || Gm.pid) * (Gm.power ? POWER : 1) * (Gm.timed ? CHECK_F : 1); // 2.13: the Test-Check pays nothing and keeps about the old, longer times
+    // 2.13: the coin's value by the question's level (¼ … 3); pieces of a times-table fight stay pieces
+    const worth = coin && !chest && !pf ? (typeof Q.coinOf === 'function' ? Q.coinOf(ctx.entry.item, mode) : 1) : 0; // an old quest.js (partial upload): 1 as before
+    Gm.coin = coin || clock ? { open: true, T, used: 0, slow: false, key: ctx.entry.key, clock, chest, v: worth } : null;
     const cn = Gm.coin;
     Gm.open = true;
-    stg.coinT.textContent = study ? '📖' : coin ? (chest ? '🎁 ' : '🪙 ') + fmtS(T) : clock ? '⏱ ' + fmtS(T) : (pf && pf.lost) || noQ ? '🪙 –' : !pf && !Q.prizeWon(rec) ? (Q.chestKey(ctx.entry.key) ? '🎁 –' : '🪙 –') : rec && rec.chest ? '🎁 ✓' : '🪙 ✓'; // a dash: not won yet (calm mode after a K.O.)
+    stg.coinT.textContent = study ? '📖' : coin || clock ? pillText(Gm.coin) : (pf && pf.lost) || noQ ? '🪙 –' : !pf && !Q.prizeWon(rec) ? (Q.chestKey(ctx.entry.key) ? '🎁 –' : '🪙 –') : rec && rec.chest ? '🎁 ✓' : '🪙 ✓'; // a dash: not won yet (calm mode after a K.O.)
     liveSx = Sx;
     stg.coinT.className = 'coint' + (coin || clock ? '' : ' none');
     const SH = showOf(Gm), v = ctxOf(Sx, my), run = SH !== SHOWS.arena; // 2.7: the look's show (Kampf: today's)
@@ -550,7 +563,7 @@ const G = (() => {
       const c = Gm.coin;
       if (!c || !c.open || c.paused || !Gm.open || document.hidden || view !== 'practice' || !stg || stg.gen !== my) return;
       c.used += dt;
-      stg.coinT.textContent = (c.clock ? '⏱ ' : c.chest ? '🎁 ' : '🪙 ') + fmtS(c.T - c.used);
+      stg.coinT.textContent = pillText(c);
       stg.coinT.classList.toggle('low', c.T - c.used < 5000);
       if (c.used >= c.T && c.clock) { // a clock without a coin: the question counts as too slow and comes back, nothing else
         c.open = false; c.slow = true; stopTick(); Gm.coins.slow++; // this fight's count only, the coin stats count real coins
@@ -624,7 +637,7 @@ const G = (() => {
         const big = result === 'right' && (Gm.row > 0 && Gm.row % 3 === 0) && i === scenes.length - 1;
         if (coinHow === 'got' && i === 0) {
           const cX = (v.sc && v.sc.coin && v.sc.coin.x) || 0.5; // where the coin lies (run: between the two; Kampf: 0.5), read before coinTake clears it
-          sfx(chest ? 'loot' : 'coin'); ST.float(chest ? '+1 ' + LOOT[chestK].name : piece || '+1 🪙', cX, chest ? 0.45 : 0.3, chest ? '#b2f2bb' : '#ffe066', !chest);
+          sfx(chest ? 'loot' : 'coin'); ST.float(chest ? '+1 ' + LOOT[chestK].name : piece || '+' + fmtCoin(p.coinV || 1) + ' 🪙', cX, chest ? 0.45 : 0.3, chest ? '#b2f2bb' : '#ffe066', !chest);
           await ST.coinTake(hero); if (!live()) return false;
           if (chest) { const img = lootImg(chestK); if (img) ST.effect(img, cX, 0.45, 0.32, 900); drawBag(Sx); }
         }
@@ -804,10 +817,11 @@ const G = (() => {
       /** the run's bonus (taken once at every arrival): the seconds still on the run clock come on top of the coin's or
           the chest's time. Not on the Test-Check's clock (it checks the real test pace), not without a prize */
       bonus(v, cn) {
-        const c = stg && stg.course, b = c && typeof c.bonus === 'function' ? c.bonus() : 0;
+        // 2.13 (owner 01.01.2027): at most 3 s, 1 s for every 3 s left on the run clock (a good run of ~10 s: +3 s)
+        const c = stg && stg.course, left = c && typeof c.bonus === 'function' ? c.bonus() : 0, b = Math.min(RUN_BONUS_MAX, Math.floor(left / 3));
         if (!(b > 0) || !cn || !cn.open || cn.clock || cn.started || !v.Gm.open) return;
         cn.T += b * 1000;
-        stg.coinT.textContent = (cn.chest ? '🎁 ' : '🪙 ') + fmtS(cn.T - cn.used);
+        stg.coinT.textContent = pillText(cn);
         ST.float('+' + b + ' s Bonuszeit!', 0.5, 0.5, '#ffe066', true); // mid-stage: it rises by 0.18 and must stay clear of the coin pill
       },
       /** the prize appears behind the bad guy (a boss: between the two, as in Kampf) */
@@ -843,7 +857,7 @@ const G = (() => {
           say('Was du geschafft hast, bleibt geschafft.', 'info', 3000); return;
         }
         if (Gm.dizzy && !Gm.dizzyShown) { Gm.dizzyShown = true; say(nameOf(Gm.foe) + ' zittert! Bonusrunde: Münzen sammeln!', 'loot', 2600); sfx('win'); if (guard) ST.dizzy(foe, true); }
-        if (keep) course.keep({ chest: !!p.chest, label: p.chest ? (p.chestK ? '+1 ' + LOOT[p.chestK].name : null) : '+1 🪙', img: p.chest && p.chestK ? lootImg(p.chestK) : null });
+        if (keep) course.keep({ chest: !!p.chest, label: p.chest ? (p.chestK ? '+1 ' + LOOT[p.chestK].name : null) : '+' + fmtCoin(p.coinV || 1) + ' 🪙', img: p.chest && p.chestK ? lootImg(p.chestK) : null });
         if (gsplit) course.drop('piece', { label: gsplit.coin ? '+1 Goldsplitter · +1 Punkt' : '+1 Goldsplitter' });
         if (drop) {
           if (boss) { const img = lootImg(drop); if (img) ST.effect(img, 0.5, 0.45, 0.32, 900); ST.float('+1 ' + LOOT[drop].name, 0.5, 0.35, '#b2f2bb'); sfx('loot'); }
@@ -918,7 +932,7 @@ const G = (() => {
     Gm.answered.add(key);
     if (result === 'right' && !(Gm.coin && Gm.coin.key === key && Gm.coin.slow)) Gm.okKeys.add(key); // right in time: not asked again after a K.O.
     // coin
-    const c = Gm.coin; let coinHow = null, piece = null, chest = false, chestK = null;
+    const c = Gm.coin; let coinHow = null, piece = null, chest = false, chestK = null, coinV = 0;
     if (c && c.open && Gm.perfect) { // a piece of the run's coin: all n pieces = 1 real coin at the end (book)
       c.open = false;
       if (result === 'right') { coinHow = 'got'; Gm.perfect.got++; piece = `${Gm.perfect.got}/${Gm.n} 🪙`; } // pieces are no coins (session record)
@@ -936,7 +950,7 @@ const G = (() => {
       emit('chest', { how: coinHow, k: chestK });
     } else if (c && c.open) {
       c.open = false;
-      if (result === 'right') { coinHow = 'got'; ctx.entry.rec.coin = Date.now(); Gm.coins.got++; g.coinStats.got++; isl(g, Gm.subj).got++; g.coins[Gm.subj] = (g.coins[Gm.subj] || 0) + 1; addPoints(1, 'Münzen: ' + Gm.subj, 'coin'); }
+      if (result === 'right') { const cv = info && info.self ? Math.min(c.v || 1, 1) : c.v || 1; /* 2.13: a self-checked answer pays at most 1 */ coinV = cv; coinHow = 'got'; ctx.entry.rec.coin = Date.now(); Gm.coins.got++; Gm.coins.val = (Gm.coins.val || 0) + cv; g.coinStats.got++; g.coinStats.val = (g.coinStats.val || 0) + cv; isl(g, Gm.subj).got++; g.coins[Gm.subj] = (g.coins[Gm.subj] || 0) + cv; addPoints(cv, 'Münzen: ' + Gm.subj, 'coin'); }
       else { coinHow = 'lost'; Gm.coins.lost++; g.coinStats.lost++; isl(g, Gm.subj).lost++; }
       emit('coin', { how: coinHow });
     }
@@ -1011,7 +1025,7 @@ const G = (() => {
 
     // ---- the show (2.7: through the seam; it only reads what the rules decided above)
     const SH = showOf(Gm), my = stg && stg.gen, v = ctxOf(Sx, my);
-    const p = { scenes, result, info, out, coinHow, chest, chestK, piece, drop, gsplit };
+    const p = { scenes, result, info, out, coinHow, chest, chestK, piece, drop, gsplit, coinV };
     Gm.showMs = SH.estimate(p); Gm.showEnd = Date.now() + Gm.showMs;
     // its .catch where it is made: a show that breaks never breaks the fight (and Node ends the tests on an unhandled rejection)
     Gm.showP = SH.answer(v, p).catch(warnShow)
@@ -1090,7 +1104,7 @@ const G = (() => {
     if (pf && !pf.today && !pf.lost && !Gm.calm && pf.got >= Gm.n) {
       const pack = cur.packs[Gm.pid], fc = cur.prog.fightCoin || (cur.prog.fightCoin = {});
       if (pack) fc[Q.coinKey(pack, pf.fid)] = dayStr();
-      res.perfectCoin = 1; Gm.coins.got = 1; g.coinStats.got++; isl(g, Gm.subj).got++;
+      res.perfectCoin = 1; Gm.coins.got = 1; Gm.coins.val = 1; g.coinStats.got++; g.coinStats.val = (g.coinStats.val || 0) + 1; isl(g, Gm.subj).got++;
       g.coins[Gm.subj] = (g.coins[Gm.subj] || 0) + 1;
       addPoints(1, 'Münzen: ' + Gm.subj + ' (100 %)', 'coin');
       emit('coin', { how: 'perfect' });
@@ -1226,7 +1240,7 @@ const G = (() => {
         : `${ok} von ${n} richtig.${why ? ` Keine Münze, weil ${why}.` : ''} Für die Münze brauchst du alle ${n} richtig und jede in der Zeit – gleich nochmal oder morgen!`));
     } else if (Gm.kind === 'check') { const sl = (Sx.slowKeys || []).filter(k => !(Sx.wrongKeys || []).includes(k)).length; if (sl) add(box, el('p', { class: 'center' }, `⏳ ${sl} zu langsam`)); } // a wrong answer after the time is wrong, not slow
     else add(box, el('div', { class: 'stats three coins' },
-      el('div', { class: 'stat' }, el('b', null, '🪙 ' + res.coins.got), el('span', { class: 'small muted' }, 'gesammelt')),
+      el('div', { class: 'stat' }, el('b', null, '🪙 ' + (res.coins.val != null ? fmtCoin(res.coins.val) : res.coins.got)), el('span', { class: 'small muted' }, 'gesammelt')),
       el('div', { class: 'stat' }, el('b', null, '⏳ ' + res.coins.slow), el('span', { class: 'small muted' }, 'zu langsam')),
       el('div', { class: 'stat' }, el('b', null, '😈 ' + res.coins.lost), el('span', { class: 'small muted' }, 'vom Gegner'))));
     const gl = piecesLine(res); if (gl) add(box, el('p', { class: res.pieceCoins ? 'pts' : 'small' }, '✨ ' + gl)); // 2.7, in every look
@@ -1237,7 +1251,7 @@ const G = (() => {
     if (res.drops.length) add(box, el('p', { class: 'small' }, '🎒 Beute: ' + res.drops.map(k => LOOT[k].icon + ' ' + LOOT[k].name).join(' · ')));
     if (res.power) add(box, el('p', { class: 'small' }, '⚡ 3 Siege in Folge: Im nächsten Kampf hast du 25 % mehr Zeit!'));
     const open = pointsOpen();
-    if (Gm.kind !== 'check') add(box, el('p', { class: 'small muted' }, `Insel ${Gm.subj}: ${g.coins[Gm.subj] || 0} 🪙 · offene Punkte: ${open} – Mama oder Papa tragen sie ein.`));
+    if (Gm.kind !== 'check') add(box, el('p', { class: 'small muted' }, `Insel ${Gm.subj}: ${fmtCoin(g.coins[Gm.subj] || 0)} 🪙 · offene Punkte: ${fmtCoin(open)} – Mama oder Papa tragen sie ein.`));
     // the profile may change in these 900 ms (a developer test run ended): then it is not shown; nor when the child
     // already taps the next fight (never over a VS intro or a question clock). On any other screen it still opens.
     if (res.unlock && !res.unlockShown) { res.unlockShown = true; const c0 = cur; setTimeout(() => { if (cur === c0 && view !== 'practice') unlockModal(Gm.subj, res.unlock); }, 900); }
@@ -1261,8 +1275,8 @@ const G = (() => {
     gs, setup, restart, stage, onQuestion, onAnswer, stopTick, pauseCoin, leave, book, use, koActions, heroPicker, heroFor, unlockModal, summaryBlock,
     runHeroes, runHeroFor, runHeroPicker, // 2.8 Lauf heroes
     look: lookOf, // 2.9 the quest map: a fighter's look (atlas frames and image, else the emoji)
-    roomLooks: () => ({ rooms: (world() && world().rooms) || null, src: wsrc }), // 2.9 the quest map: the world file's room pictures
-    pointsOpen, addPoints, sfx, muted, emit, on: f => listeners.push(f), islandList, lootImg, faceSrc, portraitSrc, nameOf, emojiOf, roster, sceneIds,
+    roomLooks: () => ({ rooms: (world() && world().rooms) || null, props: (world() && world().props) || null, src: wsrc }), // 2.9 the quest map: the world file's room pictures (2.13 and prop pictures)
+    pointsOpen, addPoints, fmtCoin, BOSS_PTS, sfx, muted, emit, on: f => listeners.push(f), islandList, lootImg, faceSrc, portraitSrc, nameOf, emojiOf, roster, sceneIds,
     helperIds, helperBtn, helperModal, migrateDays, settle, fighter, LOOT, BAG_MAX, PARTS, dev,
     gsplitOn, pieceLabel, GS: { SET: GS_SET, WHY: GS_WHY, ON: GS_ON, LABEL: GS_LABEL }, // 2.7 Goldsplitter (app.js parent card, badges.js)
     SHOWS, U, // 2.7: the show seam and the health unit (tests)
